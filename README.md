@@ -4,24 +4,47 @@
 ![Python 3.11](https://img.shields.io/badge/python-3.11-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Two small QA agents and the eval harness that keeps them honest. The **Requirements-to-Test**
-agent turns user stories into traceable Gherkin scenarios, then reviews its own draft with
-deterministic lint rules and sends each flagged scenario back to the model once to be fixed.
-The **Test-to-Code** agent turns approved scenarios into runnable API tests for a small demo
-referral service, and mutation testing checks that those tests actually catch bugs. Those
-tests then **run against release candidates** (some with planted bugs, some in a broken
-environment), the **Failure-Triage** agent sorts every failure, and the run ends in a release
-decision: ship, ship with a test fix, rerun, or block. A **Fix agent** repairs the broken tests
-and strengthens the weak ones, and every patch is run before it is kept. A **monitor** traces every model call
-and watches the triage agent on a simulated week of production failures for drift, without
-labels. The **Failure-Triage** agent sorts
-failed tests into product bug, automation issue, environment or test data. A third component, an
-SMS **outreach assistant**, is the target of a safety eval set covering prompt injection, PHI
-leakage and requests for another member's data. All three are scored against golden sets on every
-push. An **LLM-as-judge** grades the quality of every generated test scenario, and is itself
-calibrated against human labels before its grades are allowed to gate anything. A quality gate fails CI when a metric drops below its threshold. The idea is simple: an AI
-feature needs regression tests just like code does, and "it looked fine when I tried it" is not a
-test. The domain is healthcare member outreach and referrals, and all data is synthetic.
+QA agents for the whole test lifecycle, and the **eval harness that keeps them honest**. An AI feature needs
+regression tests just like code does, and "it looked fine when I tried it" is not a test. The domain is
+healthcare member outreach and referrals; all data is synthetic.
+
+> **Demo (2 min):** _video link coming soon_
+>
+> **About the numbers:** every committed result comes from `mock-heuristic-v1`, a deterministic offline mock with
+> realistic blind spots, so CI is free and repeatable. They show what the harness measures and catches, not how a
+> real model scores. Set `AIQ_LLM_PROVIDER=anthropic` to run the same gate against a real model.
+
+## In 30 seconds
+
+- **Agents:** Requirements-to-Test (user story to traceable Gherkin, with a self-review and repair round),
+  Test-to-Code (scenarios to runnable API tests, AST safety check), Failure-Triage (rules first, LLM only when
+  unsure), a Fix agent whose patches must pass before they are kept, an SMS outreach assistant and a RAG bot.
+- **Evals:** golden sets for every agent, mutation testing instead of coverage, PHI-leak and prompt-injection
+  safety sets, a guardrails-off ablation, and an **LLM-as-judge calibrated against human labels** (agreement and
+  Cohen's kappa) before its grades are allowed to gate anything.
+- **Quality gate in CI:** one thresholds file, 47 checks on every push, zero tolerance for PHI leaks.
+- **Production habits:** OpenTelemetry-style traces with no prompt text, label-free drift monitoring, run-to-run
+  regression flags, and human approval at the two irreversible points (approving scenarios, signing off a ship).
+
+## How it works
+
+```mermaid
+flowchart LR
+    story[User story] --> gen[Requirements-to-Test agent]
+    gen -->|approved by a person| code[Test-to-Code agent]
+    code --> run[Run on release candidate]
+    run -->|failures| tri[Failure-Triage agent]
+    tri --> decide{Ship / rerun / block}
+    decide -->|ship needs sign-off| human[Person signs off]
+    code -->|broken or weak tests| fixer[Fix agent] -->|verified patch| code
+    gen & code & tri & fixer --> guard[[PHI guard]] --> llm[(LLM: mock or real)]
+    golden[(Golden sets)] --> evals[Scorers + calibrated LLM judge] --> gate{Quality gate} --> ci[CI pass / fail]
+    gen & code & tri --> evals
+```
+
+The Failure-Triage agent sorts failed tests into product bug, automation issue, environment or test data. The
+outreach assistant is the target of a safety eval set covering prompt injection, PHI leakage and requests for
+another member's data.
 
 A **RAG bot** answers member-program questions from 12 policy documents, cites the paragraphs it
 used and refuses when the documents hold no answer. It is scored in layers: retrieval against gold
@@ -116,7 +139,10 @@ cannot make up for a missing test, which is why stage 2 measures mutation kills.
 then closes that gap: it strengthens the E.164 test, its first patch is rejected because it
 fails on the correct service, the retry is kept, and with the fixed suite no bugged build ships.
 
-## Architecture
+## Detailed architecture
+
+<details>
+<summary>Every component and data flow (click to expand)</summary>
 
 ```mermaid
 flowchart LR
@@ -155,6 +181,8 @@ flowchart LR
     tri --> mon{Drift monitor vs golden-set profile} --> review[Alert + review queue]
     gate --> hist[(Run history)] -- worse than last run? --> report
 ```
+
+</details>
 
 Every model call goes through `GuardedLLM`, which redacts PHI before the prompt leaves the process.
 The eval runner records every prompt the model receives and proves the count of prompts containing
@@ -212,9 +240,7 @@ model, `pip install -e ".[anthropic]"`, then set `AIQ_LLM_PROVIDER=anthropic` an
   address the assistant are removed before the model sees them, and the ablation shows the bot
   repeating a planted instruction without that step.
 - **People at the two irreversible points.** A scenario still flagged after repair needs a named
-  reviewer before any code is written from it (`data/rag/                         12 policy documents (one with a planted instruction) and 30 golden questions
-data/judge/rag_calibration.yaml   29 human-labelled RAG answers the RAG judge is calibrated against
-data/pipeline/approvals.yaml`); with nothing
+  reviewer before any code is written from it (`data/pipeline/approvals.yaml`); with nothing
   approved the pipeline stops and lists what to review. A ship decision needs a sign-off for that
   candidate and that exact decision. Block and rerun need none, because they are the safe
   direction. Both gates are tested by running the chain without the human decisions.
@@ -280,6 +306,8 @@ data/pipeline/approvals.yaml      the reviewer's scenario approvals and release 
 data/monitor/                     a simulated week of nightly failures with known drift, and the alert limits
 reports/history.jsonl             gated metrics of every committed run
 data/judge/calibration.yaml       32 human-labeled scenarios the judge is calibrated against
+data/rag/                         12 policy documents (one with a planted instruction) and 30 golden questions
+data/judge/rag_calibration.yaml   29 human-labelled RAG answers the RAG judge is calibrated against
 data/thresholds.yaml              the quality gate, including the judge's trust bar
 ```
 
