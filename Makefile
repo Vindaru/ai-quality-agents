@@ -2,7 +2,7 @@ PYTHON ?= python3.11
 VENV   := .venv
 PY     := $(VENV)/bin/python
 
-.PHONY: setup test eval report lint pipeline
+.PHONY: setup test eval report lint pipeline rag-scale
 
 setup:            ## create the virtualenv and install the package with dev tools
 	$(PYTHON) -m venv $(VENV)
@@ -18,6 +18,9 @@ eval:             ## run all golden sets, write reports/, then enforce the quali
 
 pipeline:         ## run the whole chain on one release candidate (CANDIDATE=R1 by default)
 	$(PY) -m aiq.pipeline run --candidate $(or $(CANDIDATE),R1)
+
+rag-scale:        ## RAG bot end to end on the generated 1017-page PDF; report in outputs/rag_scale/
+	$(PY) -m aiq.evals.rag_scale run
 
 report:           ## re-render reports/eval_report.md from reports/eval_results.json
 	$(PY) -m aiq.report

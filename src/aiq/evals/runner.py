@@ -27,6 +27,7 @@ from aiq.evals import scorers
 from aiq.evals.judge import CHECKS, JUDGE_VERSION, ScenarioJudge
 from aiq.evals.rag_judge import CHECKS as RAG_CHECKS
 from aiq.evals.rag_judge import RAG_JUDGE_VERSION, RagJudge
+from aiq.evals.rag_scale import eval_rag_scale
 from aiq.execution import execute, release_decision, to_failure
 from aiq.guards.phi_guard import scan
 from aiq.llm import LLM, GuardedLLM, get_judge_provider, get_provider
@@ -1126,6 +1127,8 @@ def run_all(
         "fix": eval_fix(GuardedLLM(provider), test_to_code["cases"], golden),
         "pipeline": eval_pipeline(provider, data_dir),
         "rag": eval_rag(provider, judge_provider, data_dir / "rag", data_dir / "judge"),
+        # The same bot end to end on a generated ~1000-page PDF: ingestion, retrieval, answers.
+        "rag_scale": eval_rag_scale(provider),
         "judge": eval_judge(
             GuardedLLM(judge_provider),
             test_generator["cases"],

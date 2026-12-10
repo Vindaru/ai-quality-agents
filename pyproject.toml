@@ -13,6 +13,7 @@ requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.6,<3",
     "PyYAML>=6.0",
+    "pypdf>=4.0",       # text extraction for the RAG bot's PDF loader
 ]
 
 [project.optional-dependencies]
