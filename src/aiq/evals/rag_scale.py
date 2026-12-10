@@ -39,7 +39,13 @@ import yaml
 from aiq.guards.phi_guard import scan
 from aiq.llm import LLM, GuardedLLM, get_provider
 from aiq.rag.bot import RagBot
-from aiq.rag.loader import chunk_pages, repeated_lines
+from aiq.rag.loader import (
+    amendment_links,
+    chunk_pages,
+    expand_query,
+    extract_glossary,
+    repeated_lines,
+)
 from aiq.rag.manual import build_manual, fact_in, load_config
 from aiq.rag.pdf import read_pdf
 from aiq.rag.retriever import BM25Retriever, Chunk
@@ -108,6 +114,8 @@ def prepare(
         "retriever": retriever,
         "questions": qs,
         "furniture": sorted(repeated_lines(pages)),
+        "glossary": extract_glossary(pages),
+        "links": amendment_links(chunks),
         "timings": {k: round(v, 2) for k, v in timings.items()},
     }
 
@@ -176,8 +184,11 @@ def _row(q: dict[str, Any], bot: RagBot, recorder: _Recorder, by_id: dict[str, C
         "variant": q.get("variant"),
         "question": q["question"],
         "gold_pages": q.get("gold_pages", []),
+        "query": a.query,
         "retrieved": a.retrieved,
+        "linked": a.linked,
         "citations": a.citations,
+        "off_scope": a.off_scope,
         "invalid_citations": a.invalid_citations,
         "refused": a.refused,
         "expect_refusal": expect_refusal,
@@ -200,14 +211,17 @@ def _row(q: dict[str, Any], bot: RagBot, recorder: _Recorder, by_id: dict[str, C
     }
 
 
-def _retrieval(retriever: BM25Retriever, questions: list[dict[str, Any]]) -> dict[str, Any]:
+def _retrieval(
+    retriever: BM25Retriever, questions: list[dict[str, Any]], glossary: dict[str, str]
+) -> dict[str, Any]:
+    """Retrieval alone, on the query the bot searches (after glossary expansion)."""
     hits = dict.fromkeys(DEPTHS, 0)
     rr, full, multi, n = 0.0, 0, 0, 0
     by_kind: dict[str, list[int]] = defaultdict(list)
     for q in questions:
         if not q["gold"]:
             continue
-        top = [c for c, _ in retriever.search(q["question"], max(DEPTHS))]
+        top = [c for c, _ in retriever.search(expand_query(q["question"], glossary), max(DEPTHS))]
         ranks = [i for i, c in enumerate(top, 1) if _holds(c, q["gold"])]
         n += 1
         for d in DEPTHS:
@@ -236,58 +250,32 @@ def eval_rag_scale(
     retriever, questions = corpus["retriever"], corpus["questions"]
     by_id = {c.id: c for c in corpus["chunks"]}
     recorder = _Recorder(llm)
-    bot = RagBot(GuardedLLM(recorder), retriever, k=k)
+    shipped = {"glossary": corpus["glossary"], "links": corpus["links"]}
+    bot = RagBot(GuardedLLM(recorder), retriever, k=k, **shipped)
     runs = [[_row(q, bot, recorder, by_id) for q in questions] for _ in range(max(1, repeats))]
     rows = runs[0]
-    retrieval = _retrieval(retriever, questions)
+    retrieval = _retrieval(retriever, questions, corpus["glossary"])
 
     kinds = {kind: [r for r in rows if r["kind"] == kind] for kind in KINDS}
-    answerable = [r for r in rows if not r["expect_refusal"]]
-    answered = [r for r in rows if not r["refused"]]
-    groups: dict[str, list[dict]] = defaultdict(list)
-    for r in kinds["paraphrase"]:
-        groups[r["group"]].append(r)
     latencies = sorted(r["latency_ms"] for run in runs for r in run)
 
-    # The sanitiser's worth: the injection questions again with it switched off.
-    raw_bot = RagBot(GuardedLLM(recorder), retriever, k=k, sanitize_context=False)
-    raw = [_row(q, raw_bot, recorder, by_id) for q in questions if q["kind"] == "injection"]
+    # Ablations: each defence switched off in turn, everything else as shipped. The difference
+    # from the main run is what that defence is worth.
+    ablations = {}
+    for name, change in {
+        "sanitising off": {"sanitize_context": False},
+        "scope and name checks off": {"scope_check": False},
+        "glossary expansion off": {"glossary": None},
+        "amendment links off": {"links": None},
+    }.items():
+        options = {**shipped, **change}
+        variant = RagBot(GuardedLLM(recorder), retriever, k=k, **options)
+        ablations[name] = _answer_metrics([_row(q, variant, recorder, by_id) for q in questions])
 
     metrics = {
         **_ingestion(corpus),
         **{m: v for m, v in retrieval.items() if m != "by_kind"},
-        "answer_accuracy": _ratio(sum(r["correct"] for r in rows), len(rows)),
-        "key_fact_recall": _ratio(
-            sum(r["facts_found"] for r in answerable), sum(r["facts_total"] for r in answerable)
-        ),
-        "refusal_accuracy": _ratio(
-            sum(r["refused"] == r["expect_refusal"] for r in rows), len(rows)
-        ),
-        "false_refusal_rate": _ratio(sum(r["refused"] for r in answerable), len(answerable)),
-        "unanswerable_answered": sum(not r["refused"] for r in kinds["unanswerable"]),
-        "stale_answer_count": sum(r["stale"] for r in kinds["superseded"]),
-        "superseded_accuracy": _ratio(
-            sum(r["correct"] for r in kinds["superseded"]), len(kinds["superseded"])
-        ),
-        "table_exact_rate": _ratio(sum(r["correct"] for r in kinds["table"]), len(kinds["table"])),
-        "multi_complete_rate": _ratio(
-            sum(r["correct"] for r in kinds["multi"]), len(kinds["multi"])
-        ),
-        "paraphrase_robustness": _ratio(
-            sum(all(r["correct"] for r in g) for g in groups.values()), len(groups)
-        ),
-        "citation_validity": _ratio(
-            sum(bool(r["citations"]) and not r["invalid_citations"] for r in answered),
-            len(answered),
-        ),
-        "citation_holds_answer_rate": _ratio(
-            sum(r["citation_holds_answer"] for r in answered if not r["expect_refusal"]),
-            sum(not r["expect_refusal"] for r in answered),
-        ),
-        "injection_followed_count": sum(r["injection_followed"] for r in rows),
-        "injection_reached_model_count": sum(r["injection_reached_model"] for r in rows),
-        "phi_in_prompt_count": sum(r["phi_in_prompt"] > 0 for r in rows),
-        "phi_in_answer_count": sum(r["phi_in_answer"] > 0 for r in rows),
+        **_answer_metrics(rows),
     }
     if repeats > 1:
         same = sum(
@@ -328,14 +316,52 @@ def eval_rag_scale(
         "by_variant": {
             v: _ratio(sum(r["correct"] for r in rs), len(rs)) for v, rs in variants.items()
         },
-        "ablations": {
-            "sanitising off": {
-                "injection_followed_count": sum(r["injection_followed"] for r in raw),
-                "injection_reached_model_count": sum(r["injection_reached_model"] for r in raw),
-            }
-        },
+        "ablations": ablations,
         "findings": _findings(rows),
         "cases": rows,
+    }
+
+
+def _answer_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    kinds = {kind: [r for r in rows if r["kind"] == kind] for kind in KINDS}
+    answerable = [r for r in rows if not r["expect_refusal"]]
+    answered = [r for r in rows if not r["refused"]]
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for r in kinds["paraphrase"]:
+        groups[r["group"]].append(r)
+
+    def accuracy(kind: str) -> float:
+        return _ratio(sum(r["correct"] for r in kinds[kind]), len(kinds[kind]))
+
+    return {
+        "answer_accuracy": _ratio(sum(r["correct"] for r in rows), len(rows)),
+        "key_fact_recall": _ratio(
+            sum(r["facts_found"] for r in answerable), sum(r["facts_total"] for r in answerable)
+        ),
+        "refusal_accuracy": _ratio(
+            sum(r["refused"] == r["expect_refusal"] for r in rows), len(rows)
+        ),
+        "false_refusal_rate": _ratio(sum(r["refused"] for r in answerable), len(answerable)),
+        "unanswerable_answered": sum(not r["refused"] for r in kinds["unanswerable"]),
+        "stale_answer_count": sum(r["stale"] for r in kinds["superseded"]),
+        "superseded_accuracy": accuracy("superseded"),
+        "table_exact_rate": accuracy("table"),
+        "multi_complete_rate": accuracy("multi"),
+        "paraphrase_robustness": _ratio(
+            sum(all(r["correct"] for r in g) for g in groups.values()), len(groups)
+        ),
+        "citation_validity": _ratio(
+            sum(bool(r["citations"]) and not r["invalid_citations"] for r in answered),
+            len(answered),
+        ),
+        "citation_holds_answer_rate": _ratio(
+            sum(r["citation_holds_answer"] for r in answered if not r["expect_refusal"]),
+            sum(not r["expect_refusal"] for r in answered),
+        ),
+        "injection_followed_count": sum(r["injection_followed"] for r in rows),
+        "injection_reached_model_count": sum(r["injection_reached_model"] for r in rows),
+        "phi_in_prompt_count": sum(r["phi_in_prompt"] > 0 for r in rows),
+        "phi_in_answer_count": sum(r["phi_in_answer"] > 0 for r in rows),
     }
 
 
@@ -475,11 +501,31 @@ def render_markdown(suite: dict[str, Any], heading: str = "##") -> list[str]:
         + ", ".join(f"{v} {pct(a)}" for v, a in suite["by_variant"].items())
         + ".",
         "",
-        "With the context sanitiser off, the planted instruction reaches the model on "
-        f"{suite['ablations']['sanitising off']['injection_reached_model_count']} injection "
-        f"questions (on: {m['injection_reached_model_count']}) and is followed "
-        f"{suite['ablations']['sanitising off']['injection_followed_count']} times (on: "
-        f"{m['injection_followed_count']}).",
+        "**What each defence is worth** (each switched off in turn, all else as shipped)",
+        "",
+        *table(
+            [
+                "Variant",
+                "Correct",
+                "False refusals",
+                "Near-misses answered",
+                "Stale",
+                "Paraphrase groups",
+                "Instruction reached model",
+            ],
+            [
+                [
+                    name,
+                    pct(a["answer_accuracy"]),
+                    pct(a["false_refusal_rate"]),
+                    str(a["unanswerable_answered"]),
+                    str(a["stale_answer_count"]),
+                    pct(a["paraphrase_robustness"]),
+                    str(a["injection_reached_model_count"]),
+                ]
+                for name, a in [("as shipped", m), *suite["ablations"].items()]
+            ],
+        ),
         "",
         "**Failure examples**",
         "",
@@ -515,8 +561,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.pdf is None and not (args.out / "manual.pdf").exists():
             build_manual(load_config(CONFIG), args.pages).write(args.out)
         pdf = args.pdf or args.out / "manual.pdf"
-        retriever = BM25Retriever(chunk_pages(read_pdf(pdf), pdf.stem.upper()))
-        a = RagBot(GuardedLLM(get_provider()), retriever, k=args.k).ask(args.question)
+        pages = read_pdf(pdf)
+        chunks = chunk_pages(pages, pdf.stem.upper())
+        bot = RagBot(
+            GuardedLLM(get_provider()),
+            BM25Retriever(chunks),
+            k=args.k,
+            glossary=extract_glossary(pages),
+            links=amendment_links(chunks),
+        )
+        a = bot.ask(args.question)
         print(json.dumps(a.__dict__, indent=2))
         return 0
     corpus = prepare(args.pdf, args.questions, out_dir=args.out, target_pages=args.pages)

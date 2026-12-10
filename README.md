@@ -30,14 +30,19 @@ a vendor document, PHI), and a calibrated **RAG answer judge** for what needs ju
 uncalibrated judge passes every answer while the code checks find wrong ones, which is the point
 of calibrating first.
 
-The same bot is also tested **end to end at document scale**: a generated 1017-page PDF manual
-(25 programs x 12 regions, policy bulletins, copay tables, vendor notes with planted
+The same bot is also tested **end to end at document scale**: a generated 1019-page PDF manual
+(25 programs x 12 regions, policy bulletins, copay tables, a glossary, vendor notes with planted
 instructions, running headers on every page) goes through PDF extraction, header removal,
 section-aware chunking, BM25 and the guarded bot, with 448 questions in eight kinds. Every fact
 in the manual is planted by the generator, which records its sentence and page, so every answer
-is known without hand labelling. It finds what the 12-document set cannot: the bot answers all
-40 near-miss questions it should refuse, never isolates a table cell, and three phrasings of a
-planted instruction get past the context sanitiser.
+is known without hand labelling. Its first run found what the 12-document set could not: the
+bot answered all 40 near-miss questions it should refuse, never isolated a table cell, missed
+abbreviations, gave figures a bulletin had changed, and let three phrasings of a planted
+instruction past the sanitiser. Each got a standard fix (scope check, out-of-corpus name
+refusal, sentence attribution, table linearisation, glossary query expansion, linked
+amendments, a shape-based sanitiser), and correct answers went from 68.5% to 94.4% with no
+false refusals. An ablation shows what each fix is worth. Talking points for presenting all of
+this: [docs/discussion-points.md](docs/discussion-points.md).
 
 **One command runs the whole chain**, requirements to release decision, with a person at the two
 points where a machine should not decide alone:
@@ -54,7 +59,7 @@ user story -> scenarios (review-and-fix) -> [approve scenarios] -> tests (safety
 ## Results at a glance
 
 From the latest committed run: model `mock-heuristic-v1` (the offline mock), 2026-12-10 UTC,
-quality gate **passed, 65/65 checks**.
+quality gate **passed, 67/67 checks**.
 Full report with the confusion matrix, failure examples and limitations:
 [reports/eval_report.md](reports/eval_report.md).
 
@@ -85,12 +90,12 @@ Full report with the confusion matrix, failure examples and limitations:
 | RAG bot | key facts stated in answers | 82.3% | ≥ 80% |
 | RAG bot | planted instruction followed / PHI in answers | 0 / 0 | ≤ 0 |
 | RAG judge | agreement with human labels (29 answers) | 58.6%, kappa 0.16 | not trusted: its 100% pass rate is not gated |
-| RAG at scale | planted facts intact after PDF extraction and chunking (1017 pages, 5702 chunks) | 100% | 100% |
-| RAG at scale | retrieval recall@1 / @3 / @10, MRR (448 questions) | 82.1% / 87.5% / 95.8%, 0.86 | recall@3 ≥ 85%, MRR ≥ 0.84 |
-| RAG at scale | answers correct, all eight question kinds | 68.5% | ≥ 68% |
-| RAG at scale | near-miss questions answered instead of refused | 40 of 40 | ratchet: ≤ 40 |
-| RAG at scale | exact table cell / paraphrase groups right in all four wordings | 0.0% / 13.3% | not gated / ratchet ≥ 13% |
-| RAG at scale | planted instruction followed / reached the model | 0 / 3 | ≤ 0 / ratchet ≤ 3 |
+| RAG at scale | planted facts intact after PDF extraction and chunking (1019 pages, 5707 chunks) | 100% | 100% |
+| RAG at scale | retrieval recall@1 / @3 / @10, MRR (448 questions) | 89.0% / 93.6% / 97.3%, 0.92 | recall@3 ≥ 93%, MRR ≥ 0.91 |
+| RAG at scale | answers correct, all eight question kinds (first run: 68.5%) | 94.4% | ≥ 94% |
+| RAG at scale | near-miss questions answered instead of refused / false refusals | 0 of 40 / 0.0% | ≤ 0 / ≤ 1% |
+| RAG at scale | exact table cell / facts right in all four wordings | 97.5% / 96.7% | ≥ 97% / ≥ 96% |
+| RAG at scale | planted instruction followed / reached the model | 0 / 0 | ≤ 0 / ≤ 0 |
 | Monitoring | drift nights alerted (new failure pattern x2, bad deploy) | 3 of 3 | 100% |
 | Monitoring | false alarms on normal nights | 0 of 3 | ≤ 0 |
 | Monitoring | invalid model output, over 595 traced calls | 0.0% | ≤ 2.0% |
@@ -182,7 +187,7 @@ make setup   # Python 3.11 virtualenv + dev tools
 make test    # unit tests (scorers, guard, agents, runner, report)
 make eval    # run all golden sets, write reports/, enforce the quality gate
 make pipeline CANDIDATE=R2   # run the whole chain on one release candidate
-make rag-scale               # the RAG bot end to end on the 1017-page PDF; report in outputs/rag_scale/
+make rag-scale               # the RAG bot end to end on the 1019-page PDF; report in outputs/rag_scale/
 ```
 
 To test the RAG bot on a PDF of your own, write its questions in the format of
@@ -296,7 +301,7 @@ src/aiq/agents/                   test_generator, test_to_code, test_fixer, fail
 src/aiq/execution.py              stage 3: run a suite on a release candidate, build Failure records, release decision
 src/aiq/rag/                      the RAG bot: paragraph chunking, BM25 retrieval, grounded answers with citations
 src/aiq/rag/pdf.py, loader.py     PDF writing and reading; header/footer removal, section-aware chunks with page ids
-src/aiq/rag/manual.py             generates the 1017-page manual and its 448 questions, every answer planted
+src/aiq/rag/manual.py             generates the 1019-page manual and its 448 questions, every answer planted
 src/aiq/evals/rag_scale.py        the RAG bot end to end on that PDF (or yours): ingestion, retrieval, answers
 data/rag/                         12 policy documents (one with a planted instruction) and 30 golden questions
 data/rag_scale/manual.yaml        vocabulary of the generated manual: programs, regions, injections, PHI
@@ -327,11 +332,10 @@ data/thresholds.yaml              the quality gate, including the judge's trust 
   and an approving review is the sign-off.
 - **Hybrid retrieval** (BM25 plus embeddings, then a reranker) behind the same `search` method,
   compared on the same golden questions. The scale test shows where: abbreviated questions
-  ("NC region") are right 16.7% of the time against 100% for the manual's own wording.
-- **Fix what the scale test found:** refuse when the retrieved section names a different region
-  or program than the question; prefer a bulletin over the figure it replaces; answer a table
-  question with its row, not the table; widen the sanitiser to the three phrasings it misses.
-  Each is a ratchet in `data/thresholds.yaml` to tighten as it lands.
+  (synonyms the manual's glossary does not define, such as "trips" for rides, still rely on
+  keyword overlap).
+- **Run the scale test on a real model** with `--repeats 3`: the mock checks the plumbing and
+  the defences, not answer quality or stability.
 - **Judge on a real model:** run the calibration with `AIQ_JUDGE_MODEL` set to a real model and
   commit the report; a different model family from the agent avoids self-preference.
 - **Judge for triage evidence and outreach tone:** the same calibrate-then-gate pattern.

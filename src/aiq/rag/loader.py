@@ -93,9 +93,35 @@ def sections(lines: list[Line]) -> list[tuple[str, list[Line]]]:
     return [(title, body) for title, body in out if body]
 
 
-def _units(body: list[Line], max_words: int) -> list[tuple[str, int]]:
-    """Sentences with the page each starts on. Text with no sentence end for longer than
-    ``max_words`` (a table) is cut at line breaks instead."""
+def is_table_row(line: str) -> bool:
+    return line.count(" | ") >= 2
+
+
+def _units(body: list[Line], max_words: int) -> list[tuple[str, int, str]]:
+    """(text, page, kind) for each sentence or table row, in order. ``kind`` is "text", or
+    "header" / "row" for a table. Each row becomes its own unit ending in a full stop, so a row
+    can be retrieved, cited and quoted alone (row-level table linearisation)."""
+    units: list[tuple[str, int, str]] = []
+    prose: list[Line] = []
+    in_table = False
+    for line in body:
+        if is_table_row(line.text):
+            units += _prose_units(prose, max_words)
+            prose = []
+            text = line.text if line.text.endswith(".") else line.text + "."
+            units.append((text, line.page, "row" if in_table else "header"))
+            in_table = True
+        else:
+            prose.append(line)
+            in_table = False
+    return units + _prose_units(prose, max_words)
+
+
+def _prose_units(body: list[Line], max_words: int) -> list[tuple[str, int, str]]:
+    """Sentences with the page each starts on, kept whole across line and page breaks. Text
+    with no sentence end for longer than ``max_words`` is cut at line breaks instead."""
+    if not body:
+        return []
     text, starts, pages = "", [], []  # character offset where each line starts, and its page
     for line in body:
         starts.append(len(text))
@@ -115,14 +141,14 @@ def _units(body: list[Line], max_words: int) -> list[tuple[str, int]]:
         end = match.start() if match else len(text)
         piece = text[begin:end].strip()
         if piece:
-            if len(piece.split()) > max_words:  # a table: fall back to its lines
+            if len(piece.split()) > max_words:  # no sentence end: fall back to its lines
                 inner = [i for i, s in enumerate(starts) if begin <= s < end]
                 cuts = sorted({begin, *(starts[i] for i in inner), end})
                 for a, b in zip(cuts, cuts[1:], strict=False):
                     if text[a:b].strip():
-                        units.append((text[a:b].strip(), page_at(a)))
+                        units.append((text[a:b].strip(), page_at(a), "text"))
             else:
-                units.append((piece, page_at(begin)))
+                units.append((piece, page_at(begin), "text"))
         if match:
             begin = match.end()
     return units
@@ -133,25 +159,96 @@ def chunk_pages(
 ) -> list[Chunk]:
     """Chunks of whole sentences, up to ``max_words`` each, never across a section heading.
     The last ``overlap`` sentences of a chunk start the next one, so a fact that needs the
-    sentence before it is still retrievable in one piece."""
+    sentence before it is still retrievable in one piece. A chunk that continues a table starts
+    with the table's header row instead (header propagation): a row is meaningless without its
+    column names."""
     chunks: list[Chunk] = []
     per_page: Counter[int] = Counter()
 
-    def emit(title: str, units: list[tuple[str, int]]) -> None:
+    def emit(title: str, units: list[tuple[str, int, str]]) -> None:
         page = units[0][1]
         per_page[page] += 1
-        text = " ".join(u for u, _ in units)
+        text = " ".join(u for u, _, _ in units)
         chunks.append(Chunk(f"{doc_id}#p{page}-{per_page[page]}", doc_id, title, text, page))
 
     for title, body in sections(page_lines(pages)):
-        current: list[tuple[str, int]] = []
-        fresh = 0  # sentences in `current` that no earlier chunk holds
+        current: list[tuple[str, int, str]] = []
+        header: tuple[str, int, str] | None = None
+        fresh = 0  # units in `current` that no earlier chunk holds
         for unit in _units(body, max_words):
-            if fresh and sum(len(u.split()) for u, _ in current) + len(unit[0].split()) > max_words:
+            if unit[2] == "header":
+                header = unit
+            elif unit[2] == "text":
+                header = None
+            size = sum(len(u.split()) for u, _, _ in current)
+            if fresh and size + len(unit[0].split()) > max_words:
                 emit(title, current)
-                current, fresh = (current[-overlap:] if overlap else []), 0
+                if unit[2] == "row" and header:
+                    current = [header]
+                else:
+                    current = current[-overlap:] if overlap else []
+                fresh = 0
             current.append(unit)
             fresh += 1
         if fresh:
             emit(title, current)
     return chunks
+
+
+_ABBREVIATION = re.compile(r"^(?P<alias>[A-Z]{2,6}) (?:means|stands for) (?:the )?(?P<full>.+?)\.$")
+_ALSO_CALLED = re.compile(r"^The (?P<full>.+?) is also called (?P<aliases>.+?)\.$")
+
+
+def extract_glossary(pages: list[str]) -> dict[str, str]:
+    """Aliases the document defines for itself, from sections titled "Abbreviations" or
+    "Glossary": "NC means North County." and "The Transportation Benefit is also called the
+    ride benefit or medical transport." Returns alias -> full name; abbreviations keep their
+    case (an all-caps token), other aliases are lower case."""
+    out: dict[str, str] = {}
+    for title, body in sections(page_lines(pages)):
+        if not re.search(r"abbreviation|glossary|other names", title, re.I):
+            continue
+        for text, _, _ in _units(body, 1000):
+            if m := _ABBREVIATION.match(text):
+                out[m["alias"]] = m["full"]
+            elif m := _ALSO_CALLED.match(text):
+                for alias in re.split(r", | or ", m["aliases"]):
+                    out[alias.removeprefix("the ").strip().casefold()] = m["full"]
+    return out
+
+
+def expand_query(question: str, glossary: dict[str, str]) -> str:
+    """Query expansion from the document's own glossary: "max rides, NC region?" also searches
+    for "North County". Abbreviations match as whole upper-case tokens, other aliases as
+    case-insensitive phrases."""
+    found = []
+    for alias, full in glossary.items():
+        if alias.isupper():
+            hit = re.search(rf"\b{re.escape(alias)}\b", question)
+        else:
+            hit = re.search(rf"\b{re.escape(alias)}\b", question, re.I)
+        if hit and full.casefold() not in question.casefold():
+            found.append(full)
+    return f"{question} ({'; '.join(dict.fromkeys(found))})" if found else question
+
+
+_SECTION_NUMBER = re.compile(r"^(\d+(?:\.\d+)*|[A-Z]\.\d+(?:\.\d+)*)\s")
+_SECTION_REF = re.compile(r"\bSection (\d+(?:\.\d+)+)\b")
+
+
+def section_number(title: str) -> str:
+    m = _SECTION_NUMBER.match(title)
+    return m.group(1) if m else ""
+
+
+def amendment_links(chunks: list[Chunk]) -> dict[str, list[Chunk]]:
+    """Section number -> chunks elsewhere in the document that refer to it ("Section 4.3 is
+    updated..."). A bulletin that changes a figure rarely shares the words of the question,
+    so it is linked to the section it amends and travels with it into the context."""
+    links: dict[str, list[Chunk]] = {}
+    for chunk in chunks:
+        own = section_number(chunk.title)
+        for ref in dict.fromkeys(_SECTION_REF.findall(chunk.text)):
+            if ref != own:
+                links.setdefault(ref, []).append(chunk)
+    return links
