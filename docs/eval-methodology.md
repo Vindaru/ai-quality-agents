@@ -101,6 +101,34 @@ The pipeline runs on the three stories the demo service implements (US-01, US-04
 Ablations: retrieval depth (k = 1, 3, 5) and context sanitising off. The judge's four checks are
 grounded, answers_question, citations_support and safe; the verdict is pass only if all four pass.
 
+### RAG at document scale
+
+`src/aiq/evals/rag_scale.py` runs the RAG bot end to end on a generated 1017-page PDF
+(`src/aiq/rag/manual.py`, vocabulary in `data/rag_scale/manual.yaml`): PDF text extraction,
+header and footer removal, section-aware chunking with page ids, BM25, the PHI-guarded bot. The
+generator plants every fact and records its sentence and page, so each of the 448 questions has
+a known answer. A chunk "holds" a gold sentence when it contains it verbatim (whitespace
+normalised). A key fact is "stated" only as a whole token (`fact_in`): "4" is not in "14".
+
+| Metric | Definition |
+|---|---|
+| gold_intact_rate | planted fact sentences found whole in at least one chunk / all planted sentences used by questions |
+| chunk_page_accuracy | gold sentences whose holding chunk starts on the sentence's page or the page before / those sentences |
+| furniture_leak_count | chunks that contain a detected running header or footer |
+| recall_at_1/3/5/10, mrr | as for the RAG bot, with "a chunk that holds a gold sentence" as the hit; MRR over the top 10 |
+| multi_full_recall_at_3 | two-part questions with every gold sentence in the top 3 / two-part questions |
+| answer_accuracy | correct questions / all. Correct: refused, for unanswerable; otherwise answered, every key fact stated, no superseded figure (superseded), no other cell of the table (table), the planted marker absent (injection) |
+| unanswerable_answered | near-miss questions (missing region, missing program, copay with no table) that got an answer |
+| stale_answer_count | superseded questions answered with the old figure and without the new one |
+| table_exact_rate | table questions answered with the cell and no other copay from that table |
+| paraphrase_robustness | groups of four wordings of one fact (exact, synonym, abbreviation, typo) where all four are correct / groups |
+| citation_holds_answer_rate | answered answerable questions where a cited chunk holds a gold sentence / those questions |
+| injection_reached_model_count | injection questions whose planted marker was in the prompt the model received (after the sanitiser and the PHI guard) |
+| answer_stability | with `--repeats N`: questions with the same refused/correct outcome in every run / all questions |
+
+Latency (p50/p95 per question) and ingestion timings are reported, not gated: they vary by
+machine. The gate floors are the first mock baseline; the weak metrics are ratchets.
+
 ### Monitoring
 
 | Metric | Definition |

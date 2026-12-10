@@ -32,6 +32,7 @@ class Chunk:
     doc_id: str
     title: str
     text: str
+    page: int = 0  # first page of the chunk, for chunks loaded from a PDF
 
 
 def chunk_docs(docs: list[dict[str, Any]]) -> list[Chunk]:
@@ -58,18 +59,29 @@ class BM25Retriever:
         df = Counter(term for d in self.docs for term in d)
         n = len(chunks)
         self.idf = {t: math.log(1 + (n - f + 0.5) / (f + 0.5)) for t, f in df.items()}
+        # Inverted index: a query only scores the chunks that contain one of its terms, which
+        # matters at thousands of chunks (a 1000-page PDF).
+        self.postings: dict[str, list[int]] = {}
+        for i, d in enumerate(self.docs):
+            for term in d:
+                self.postings.setdefault(term, []).append(i)
+        self._cache: dict[str, list[tuple[Chunk, float]]] = {}
+        self._cache_k: dict[str, int] = {}
 
     def search(self, query: str, k: int = 3) -> list[tuple[Chunk, float]]:
+        """The top ``k`` chunks with their BM25 scores, best first (ties by chunk id).
+        Results are cached per query: the index never changes after it is built."""
+        if self._cache_k.get(query, -1) >= k:
+            return self._cache[query][:k]
         terms = tokens(query)
-        scored = []
-        for chunk, doc, length in zip(self.chunks, self.docs, self.lengths, strict=True):
-            score = 0.0
-            for t in terms:
-                f = doc.get(t, 0)
-                if f:
-                    norm = f + self.k1 * (1 - self.b + self.b * length / self.avg)
-                    score += self.idf[t] * f * (self.k1 + 1) / norm
-            if score > 0:
-                scored.append((chunk, round(score, 4)))
+        scores: dict[int, float] = {}
+        for t in terms:  # same per-chunk order of additions as a full scan: identical scores
+            for i in self.postings.get(t, ()):
+                doc = self.docs[i]
+                f = doc[t]
+                norm = f + self.k1 * (1 - self.b + self.b * self.lengths[i] / self.avg)
+                scores[i] = scores.get(i, 0.0) + self.idf[t] * f * (self.k1 + 1) / norm
+        scored = [(self.chunks[i], round(s, 4)) for i, s in scores.items() if s > 0]
         scored.sort(key=lambda pair: (-pair[1], pair[0].id))
+        self._cache[query], self._cache_k[query] = scored[:k], k
         return scored[:k]

@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from aiq.evals.rag_scale import render_markdown
+
 REPORTS = Path(__file__).resolve().parents[2] / "reports"
 
 SUITE_TITLES = {
@@ -22,6 +24,7 @@ SUITE_TITLES = {
     "fix": "Fix agent",
     "pipeline": "Pipeline",
     "rag": "RAG bot",
+    "rag_scale": "RAG at scale",
     "monitoring": "Monitoring",
 }
 COUNT_METRICS = {
@@ -453,7 +456,7 @@ def _monitor_section(results: dict[str, Any]) -> list[str]:
     ref = mon["reference"]
     out = [
         "",
-        "## 10. Monitoring",
+        "## 11. Monitoring",
         "",
         "**Production drift.** The Failure-Triage agent ran on a simulated week of nightly CI "
         f"failures ({mon['counts']['failures']} over {mon['counts']['days']} nights). The "
@@ -686,6 +689,8 @@ def render(results: dict[str, Any]) -> str:
     out += _fix_section(results)
     out += _pipeline_section(results)
     out += _rag_section(results)
+    if "rag_scale" in results["suites"]:
+        out += ["", *render_markdown(results["suites"]["rag_scale"], "## 10.")]
     out += _monitor_section(results)
     out += ["", "## What the evals caught", ""]
     for f in _examples(results):
