@@ -56,6 +56,27 @@ user story -> scenarios (review-and-fix) -> [approve scenarios] -> tests (safety
 `python -m aiq.pipeline run --candidate R1` writes
 [reports/release_readiness.md](reports/release_readiness.md).
 
+## QE platform: Playwright + TypeScript, agent-driven (`qe-platform/`)
+
+A second, TypeScript half of the repo: **CareFlow**, a small healthcare app
+(React SPA, REST API, Postgres, OIDC login, a streaming AI summary), and the
+greenfield Playwright framework and named agents that test it on every change.
+
+| Lane | Agent | Job |
+|---|---|---|
+| dev | **Atlas** | change impact: git diff → what must run |
+| dev | **Sentinel** | typecheck, unit tests, OpenAPI contract parity, diff review (fails fast) |
+| qa | **Scribe** | written requirements → test plan (boundary values, partitions, role negatives) + traceability |
+| qa | **Forge** | the Playwright code agent: plan → deterministic TypeScript specs, gaps made visible |
+| qa | **Medic** | self-healing: triage every failure, heal verified locator drift as a reviewed patch, never hide a defect |
+| qa | **Herald** | quality report and release decision (GO / GO WITH REVIEW / NO-GO) with explicit gates |
+
+73/73 tests pass in about 9 s. When a button is relabelled, Medic heals one
+registry line and verifies it 3 times (GO WITH REVIEW). When approve stores
+the wrong status, Medic files a defect against REQ-102 and the verdict is
+NO-GO. Quick start and layout: [`qe-platform/README.md`](qe-platform/README.md).
+Full guide, phase by phase: [`docs/qe-platform/`](docs/qe-platform/README.md).
+
 ## Results at a glance
 
 From the latest committed run: model `mock-heuristic-v1` (the offline mock), 2026-12-10 UTC,
@@ -324,6 +345,9 @@ data/monitor/                     a simulated week of nightly failures with know
 reports/history.jsonl             gated metrics of every committed run
 data/judge/calibration.yaml       32 human-labeled scenarios the judge is calibrated against
 data/thresholds.yaml              the quality gate, including the judge's trust bar
+qe-platform/                      CareFlow app + Playwright/TypeScript framework + Atlas, Sentinel, Scribe, Forge, Medic, Herald
+docs/qe-platform/                 end-to-end guide: architecture, build phases, agents, strategy, reporting, CI, AWS, skills
+.github/workflows/qe-platform.yml two-lane CI for the QE platform (dev agents, then QA agents)
 ```
 
 ## What I'd add next
@@ -341,7 +365,8 @@ data/thresholds.yaml              the quality gate, including the judge's trust 
 - **Judge for triage evidence and outreach tone:** the same calibrate-then-gate pattern.
 - **Multilingual outreach evals:** more languages, and multilingual injection detection (the
   report shows a Vietnamese injection the current filter misses).
-- **A Playwright UI layer** that executes the generated UI scenarios against a demo app.
+- **Join the two halves:** feed the Python harness's Gherkin output into Forge's step library,
+  and score CareFlow's AI summary with the eval runner when it is backed by a real model.
 - **Export traces** to Langfuse or Phoenix over OTLP, and use real provider token counts.
 
 ## Author

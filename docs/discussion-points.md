@@ -208,3 +208,24 @@ cost of safety), citation precision, safety counts (should be zero), latency, co
 - Simple questions are right 87.5% of the time: the remaining misses are the mock picking a
   nearby filler sentence, which is a retrieval and answer-selection problem the real-model run
   will show more clearly.
+
+## 10. The TypeScript QE platform (CareFlow)
+
+The full guide is in [`docs/qe-platform/`](qe-platform/README.md). Three things to say about it:
+
+1. **Requirements in, release decision out.** Scribe reads written
+   Given / When / Then criteria and business rules and derives cases with
+   boundary value analysis, equivalence partitioning and negative
+   authorization. Forge compiles them into readable Playwright specs. Herald
+   joins the results back to each requirement and applies explicit gates.
+2. **Self-healing that cannot hide bugs.** Medic classifies before it heals.
+   It only touches locator drift: the old name must be gone from the page, one
+   clear candidate of the same role must exist, the spec must score at least
+   70 on quality, and the patched test must pass 3 times. A wrong value is a
+   product defect and is never healed. Demo: `npm run agents -- --simulate=ui-change`
+   and `--simulate=product-bug`.
+3. **Dev and QA agents both run on every change, each on its own part.**
+   Atlas scopes the run from the diff, Sentinel fails fast on a broken build,
+   and the QA lane only spends browser minutes on what the change can affect.
+
+Skill-by-skill talking points: [`docs/qe-platform/08-skills-mapping.md`](qe-platform/08-skills-mapping.md).
