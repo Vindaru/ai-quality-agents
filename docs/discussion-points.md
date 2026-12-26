@@ -154,26 +154,7 @@ Points worth making:
 What to report to stakeholders: correct-answer rate, false-refusal rate (the user-experience
 cost of safety), citation precision, safety counts (should be zero), latency, cost per answer.
 
-## 7. Questions you will be asked
-
-- **"Why BM25 and not embeddings?"** Offline, deterministic, free, and strong on exact terms
-  (form codes, E.164, 422). It sits behind one `search` method; hybrid retrieval (BM25 +
-  embeddings + a reranker) is the next step, and the same golden set will show whether it helps.
-- **"Is a mock model meaningful?"** It tests the plumbing and every defence deterministically,
-  in CI, for free. It does not measure answer quality: that needs the real-model run
-  (`AIQ_LLM_PROVIDER=anthropic python -m aiq.evals.rag_scale run --repeats 3`).
-- **"How do you stop hallucinations?"** Grounded generation with citations, citation
-  validation, scope check, sentence attribution, refusal when the documents do not hold the
-  answer, and a metric for each (citation holds answer: 94.8%).
-- **"Isn't the glossary leaking the test answers?"** The glossary is read from the PDF itself,
-  as a real manual's abbreviations appendix would be. Synonyms the manual does not define
-  ("trips" for rides) still have to be found by retrieval.
-- **"What does the refusal logic cost?"** Measured: 0% false refusals with all checks on; the
-  ablation shows the 6.6% it would cost without query expansion.
-- **"How do you handle sensitive data?"** All data is synthetic. Every prompt goes through the
-  PHI guard; PHI in prompts and answers is gated at zero, checked by code, never by a judge.
-
-## 8. Glossary of terms
+## 7. Glossary of terms
 
 | Term | Meaning here |
 |---|---|
@@ -197,7 +178,7 @@ cost of safety), citation precision, safety counts (should be zero), latency, co
 | Drift / PSI | A change in behaviour over time; population stability index measures it |
 | Human-in-the-loop | A named person decides at the points a machine should not decide alone |
 
-## 9. Honest limitations
+## 8. Honest limitations
 
 - All numbers are from a deterministic mock model. Real-model answer quality is not measured
   yet.
@@ -209,7 +190,7 @@ cost of safety), citation precision, safety counts (should be zero), latency, co
   nearby filler sentence, which is a retrieval and answer-selection problem the real-model run
   will show more clearly.
 
-## 10. The TypeScript QE platform (CareFlow)
+## 9. The TypeScript QE platform (CareFlow)
 
 The full guide is in [`docs/qe-platform/`](qe-platform/README.md). Three things to say about it:
 
