@@ -38,7 +38,7 @@
   .chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
   .s-passed, .s-approved, .v-GO { color: var(--ok); background: var(--ok-bg); }
   .s-failed, .s-rejected, .v-NO-GO { color: var(--bad); background: var(--bad-bg); }
-  .s-waiting_approval, .s-pending, .v-GO-WITH-REVIEW, .s-interrupted { color: var(--wait); background: var(--wait-bg); }
+  .s-waiting_approval, .s-pending, .s-sent_back, .v-GO-WITH-REVIEW, .s-interrupted { color: var(--wait); background: var(--wait-bg); }
   .s-running { color: var(--run); background: var(--run-bg); }
   .s-queued { color: var(--muted); background: var(--idle-bg); }
   table { width: 100%; border-collapse: collapse; }
@@ -139,15 +139,58 @@ function select(id) { selected = id; location.hash = "run=" + id; refresh(); }
 let me = { verified: false, user: "", groups: [], auth: "none" };
 const mayApprove = list => !list.length || (me.verified && list.some(e => e.startsWith("group:") ? me.groups.includes(e.slice(6)) : e.toLowerCase() === me.user.toLowerCase()));
 
-async function decide(runId, stage, approve, noteEl, nameEl) {
+// action: approve, reject or send_back. role: the role decided as, at a review gate.
+async function decide(runId, stage, action, noteEl, nameEl, role) {
   if (!me.verified) {
     approver = nameEl.value.trim();
     if (!approver) { nameEl.focus(); return; }
     localStorage.setItem("approver", approver);
   }
-  try { await api(`/api/runs/${runId}/approvals/${encodeURIComponent(stage)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approve, by: approver, note: noteEl.value }) }); }
+  if (action === "send_back" && !noteEl.value.trim()) { noteEl.placeholder = "Say what to change"; noteEl.focus(); return; }
+  const body = { approve: action === "approve", send_back: action === "send_back", by: approver, note: noteEl.value, role: role || null };
+  try { await api(`/api/runs/${runId}/approvals/${encodeURIComponent(stage)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
   catch (e) { alert(e.message); }
   refresh();
+}
+
+const roleName = r => r.replace(/_/g, " ");
+
+// The ledger: each stage's work, what it used, who confirmed it and where it went.
+function ledgerView(book) {
+  if (!book || !book.stages.length) return null;
+  const t = book.totals;
+  const rows = book.stages.map(e => {
+    const p = e.progress, u = e.usage, rv = e.review;
+    const pct = p.percent == null ? null : p.percent;
+    const progress = h("td", {}, pct == null ? h("span", { class: "small muted" }, e.status === "running" ? "working…" : "–") : [
+      h("div", { class: "bar", title: `${p.done} of ${p.planned || p.done} items` }, h("span", { style: `width:${pct}%` })),
+      h("span", { class: "small muted" }, p.planned ? `${pct}% · ${p.done}/${p.planned}` : `${pct}%`)]);
+    const records = Object.entries(e.records).map(([k, n]) => `${n} ${roleName(k)}`).join(", ") || "–";
+    const calls = Object.entries(u.tool_calls).map(([k, n]) => `${k} ×${n}`).join(", ");
+    let review = h("span", { class: "small muted" }, "no gate");
+    if (rv) {
+      const parts = rv.roles ? rv.roles.map(role => {
+        const dcs = rv.decisions[role];
+        return h("div", { class: "small" }, dcs ? chip(dcs.decision, `${roleName(role)}: ${dcs.decision.replace("_", " ")} by ${dcs.by}`) : chip("pending", `${roleName(role)}: waiting`));
+      }) : [h("div", { class: "small" }, chip(rv.status, rv.status === "pending" ? "waiting" : `${rv.status} by ${rv.decided_by}`))];
+      review = h("div", {}, parts, rv.round > 1 ? h("div", { class: "small muted" }, `round ${rv.round}`) : null,
+        rv.status === "pending" ? h("div", { class: "small muted" }, `waiting ${rv.waiting_hours} h`) : null);
+    }
+    return h("tr", {},
+      h("td", {}, h("strong", {}, e.stage), h("div", { class: "small muted" }, e.agent), e.sent_back ? h("div", { class: "small" }, chip("sent_back", `sent back ${e.sent_back}×`)) : null),
+      progress,
+      h("td", { class: "small" }, records),
+      h("td", { class: "num small" }, u.tokens ? `${u.tokens_in || 0} / ${u.tokens_out || 0}` : "0"),
+      h("td", { class: "num small" }, u.cost_usd ? "$" + u.cost_usd.toFixed(4) : "–"),
+      h("td", { class: "small" }, u.tool_calls_total ? `${u.tool_calls_total}${u.tool_failures ? `, ${u.tool_failures} failed` : ""}` : "–", calls ? h("div", { class: "muted" }, calls) : null),
+      h("td", {}, review),
+      h("td", { class: "small" }, e.handed_off ? (e.to ? "→ " + e.to : "done") : "–"));
+  });
+  return h("div", {}, h("h2", { class: "section" }, "Ledger: handoffs and agent usage"),
+    h("div", { class: "small muted" }, `${t.stages_handed_off} of ${t.stages} stages handed off · ${t.tokens} tokens · $${t.cost_usd.toFixed(4)} · ${t.tool_calls_total} tool calls${t.tool_failures ? ` (${t.tool_failures} failed)` : ""} · ${dur(t.duration_ms)} agent time`),
+    h("div", { class: "scroll" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["Stage", "Progress", "Records", "Tokens in / out", "Cost", "Tool calls", "Review", "Handed to"].map(x => h("th", {}, x)))),
+      h("tbody", {}, rows))));
 }
 
 function renderRuns(runs) {
@@ -164,7 +207,8 @@ function renderInbox(items) {
   if (!items.length) return box.replaceChildren(h("div", { class: "empty" }, "Nothing waiting for a person."));
   box.replaceChildren(...items.map(a => h("div", { class: "run-item", onclick: () => select(a.run_id) },
     h("div", { class: "top" }, h("strong", {}, a.stage), chip("pending", "waiting " + since(a.requested_at))),
-    h("div", { class: "small muted" }, a.pipeline + " · " + a.prompt))));
+    h("div", { class: "small muted" }, a.pipeline + " · " + a.prompt),
+    a.waiting_for && a.waiting_for.length ? h("div", { class: "small" }, "needs: " + a.waiting_for.map(roleName).join(", ")) : null)));
 }
 
 function renderAgents(rows) {
@@ -281,16 +325,35 @@ function renderDetail(d, trend) {
   let gate = null;
   if (pending) {
     const name = me.verified ? null : h("input", { placeholder: "Your name", value: approver, "aria-label": "Your name" });
-    const note = h("input", { placeholder: "Note (optional)", "aria-label": "Note" });
-    const approvers = (d.stages.find(s => s.name === pending.stage) || {}).approvers || [];
+    const note = h("input", { placeholder: "Note (needed to send back)", "aria-label": "Note" });
+    const entry = (d.ledger.stages.find(e => e.stage === pending.stage) || {}).review;
+    let approvers = (d.stages.find(s => s.name === pending.stage) || {}).approvers || [];
+    let who = null, roleSel = null, waiting = [];
+    if (pending.roles) {  // a review gate: each role confirms, one person per role
+      const team = (d.governance && d.governance.team) || {};
+      waiting = entry ? entry.waiting_for : pending.roles;
+      const mine = waiting.filter(role => mayApprove(team[role] || []));
+      roleSel = h("select", { "aria-label": "Decide as" }, (mine.length ? mine : waiting).map(role => h("option", { value: role }, roleName(role))));
+      approvers = mine.length ? [] : waiting.flatMap(role => team[role] || []);
+      who = h("div", {}, h("div", { class: "small" }, `${d.governance.profile || "standard"} profile · needs ${pending.roles.map(roleName).join(" + ")}`),
+        pending.roles.map(role => {
+          const dcs = entry && entry.decisions[role];
+          return h("div", { class: "small" }, dcs ? chip(dcs.decision, `${roleName(role)}: ${dcs.decision} by ${dcs.by}`) : chip("pending", `${roleName(role)}: waiting`),
+            team[role] && team[role].length ? h("span", { class: "muted" }, " · " + team[role].join(", ")) : null);
+        }));
+    }
     const allowed = mayApprove(approvers);
-    gate = h("div", { class: "gate" }, h("strong", {}, "Approval needed: " + pending.stage), h("div", {}, pending.prompt),
-      approvers.length ? h("div", { class: "small" }, "Approvers: " + approvers.join(", "),
+    const role = () => roleSel ? roleSel.value : null;
+    gate = h("div", { class: "gate" }, h("strong", {}, (pending.roles ? "Review needed: " : "Approval needed: ") + pending.stage), h("div", {}, pending.prompt),
+      who,
+      !pending.roles && approvers.length ? h("div", { class: "small" }, "Approvers: " + approvers.join(", "),
         allowed ? "" : me.verified ? ` · ${me.user} is not one of them` : " · sign-in is off, so this cannot be checked") : null,
+      pending.roles && !allowed ? h("div", { class: "small" }, me.verified ? `${me.user} holds none of the roles still needed` : "sign-in is off, so roles cannot be checked") : null,
       reviewTable(d.gate_records),
-      h("div", { class: "row" }, name, note,
-        h("button", { disabled: !allowed, onclick: () => decide(r.id, pending.stage, true, note, name) }, "Approve"),
-        h("button", { class: "danger", disabled: !allowed, onclick: () => decide(r.id, pending.stage, false, note, name) }, "Reject")));
+      h("div", { class: "row" }, name, roleSel, note,
+        h("button", { disabled: !allowed, onclick: () => decide(r.id, pending.stage, "approve", note, name, role()) }, pending.roles ? "Confirm" : "Approve"),
+        h("button", { class: "secondary", disabled: !allowed, onclick: () => decide(r.id, pending.stage, "send_back", note, name, role()) }, "Send back"),
+        h("button", { class: "danger", disabled: !allowed, onclick: () => decide(r.id, pending.stage, "reject", note, name, role()) }, "Reject")));
   }
 
   const release = d.tasks.filter(t => t.agent === "release_readiness" && t.output && t.output.gates).pop();
@@ -352,6 +415,7 @@ function renderDetail(d, trend) {
       : r.summary ? h("p", {}, r.summary) : null,
     gate,
     h("table", {}, h("thead", {}, h("tr", {}, ["Stage", "Status", "Time", "Result"].map(t => h("th", {}, t)))), h("tbody", {}, rows)),
+    ledgerView(d.ledger),
     risk, trendsView(trend, r.id), redteam, causes, gates, traceTable(d.traceability), h("div", { style: "margin-top:12px" }, events), compliance,
     stale ? h("div", { style: "margin-top:12px" }, h("button", { class: "secondary", onclick: async () => { await api(`/api/runs/${r.id}/resume`, { method: "POST" }); refresh(); } }, "Resume (after a restart)")) : null,
   ].filter(Boolean));

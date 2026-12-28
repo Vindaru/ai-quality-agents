@@ -70,6 +70,19 @@ CREATE TABLE IF NOT EXISTS approvals (
     note TEXT,
     UNIQUE (run_id, stage)
 );
+-- One person's decision in one role at a review gate. A gate needs every role it names;
+-- a send-back starts a new round, and earlier rounds stay as history.
+CREATE TABLE IF NOT EXISTS reviews (
+    run_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    round INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    decision TEXT NOT NULL,   -- approved, rejected, sent_back
+    decided_by TEXT NOT NULL,
+    note TEXT,
+    decided_at REAL NOT NULL,
+    PRIMARY KEY (run_id, stage, round, role)
+);
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id TEXT NOT NULL,
@@ -110,14 +123,19 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
     out = dict(row)
-    for key in ("output", "attributes", "data"):
+    for key in ("output", "attributes", "data", "usage", "roles"):
         if isinstance(out.get(key), str):
             out[key] = json.loads(out[key])
     return out
 
 
 # Columns added after the first release of the schema: (table, column, type).
-ADDED_COLUMNS = [("tasks", "worker", "TEXT")]
+ADDED_COLUMNS = [
+    ("tasks", "worker", "TEXT"),
+    ("tasks", "usage", "TEXT"),  # AgentResult.usage(): tokens in and out, tool calls, progress
+    ("approvals", "roles", "TEXT"),  # the roles a review gate needs, as JSON; NULL: anyone
+    ("approvals", "round", "INTEGER DEFAULT 1"),
+]
 
 
 class Store:
@@ -219,12 +237,14 @@ class Store:
         error: str = "",
         tokens: int = 0,
         cost_usd: float = 0.0,
+        usage: dict[str, Any] | None = None,
     ) -> None:
         now = time.time()
         self._write(
             "UPDATE tasks SET status = ?, finished_at = ?,"
             " duration_ms = CAST((? - started_at) * 1000 AS INTEGER),"
-            " summary = ?, output = ?, error = ?, tokens = ?, cost_usd = ? WHERE id = ?",
+            " summary = ?, output = ?, error = ?, tokens = ?, cost_usd = ?, usage = ?"
+            " WHERE id = ?",
             (
                 status,
                 now,
@@ -234,6 +254,7 @@ class Store:
                 error,
                 tokens,
                 cost_usd,
+                json.dumps(usage) if usage is not None else None,
                 task_id,
             ),
         )
@@ -264,14 +285,65 @@ class Store:
 
     # --- approvals ------------------------------------------------------------------------------
 
-    def request_approval(self, run_id: str, stage: str, prompt: str) -> str:
+    def request_approval(
+        self, run_id: str, stage: str, prompt: str, roles: list[str] | None = None, round: int = 1
+    ) -> str:
         approval_id = new_id("appr")
         self._write(
-            "INSERT OR IGNORE INTO approvals (id, run_id, stage, prompt, status, requested_at)"
-            " VALUES (?, ?, ?, ?, 'pending', ?)",
-            (approval_id, run_id, stage, prompt, time.time()),
+            "INSERT OR IGNORE INTO approvals"
+            " (id, run_id, stage, prompt, status, requested_at, roles, round)"
+            " VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)",
+            (
+                approval_id,
+                run_id,
+                stage,
+                prompt,
+                time.time(),
+                json.dumps(roles) if roles is not None else None,
+                round,
+            ),
         )
         return approval_id
+
+    def add_review(
+        self, run_id: str, stage: str, round: int, role: str, decision: str, by: str, note: str
+    ) -> bool:
+        """Record one role's decision once; a second decision for the role is refused."""
+        with self._lock, self._conn() as db:
+            cur = db.execute(
+                "INSERT OR IGNORE INTO reviews"
+                " (run_id, stage, round, role, decision, decided_by, note, decided_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (run_id, stage, round, role, decision, by, note, time.time()),
+            )
+            return cur.rowcount == 1
+
+    def reviews(self, run_id: str, stage: str | None = None) -> list[dict[str, Any]]:
+        if stage is None:
+            return self._all(
+                "SELECT * FROM reviews WHERE run_id = ? ORDER BY decided_at", (run_id,)
+            )
+        return self._all(
+            "SELECT * FROM reviews WHERE run_id = ? AND stage = ? ORDER BY decided_at",
+            (run_id, stage),
+        )
+
+    def send_back(self, run_id: str, stage: str) -> bool:
+        """Reopen a stage a reviewer sent back: its gate is cleared (the reviews stay) and its
+        last task is marked sent_back, so the next advance runs it again."""
+        with self._lock, self._conn() as db:
+            cur = db.execute(
+                "DELETE FROM approvals WHERE run_id = ? AND stage = ? AND status = 'pending'",
+                (run_id, stage),
+            )
+            if cur.rowcount != 1:
+                return False
+            db.execute(
+                "UPDATE tasks SET status = 'sent_back' WHERE id = (SELECT id FROM tasks"
+                " WHERE run_id = ? AND stage = ? ORDER BY attempt DESC LIMIT 1)",
+                (run_id, stage),
+            )
+            return True
 
     def approval(self, run_id: str, stage: str) -> dict[str, Any] | None:
         return self._one("SELECT * FROM approvals WHERE run_id = ? AND stage = ?", (run_id, stage))

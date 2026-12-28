@@ -13,6 +13,12 @@ A pipeline is a YAML file a team owns and reviews like code::
         agent: command
         params: {cmd: [python, -m, pytest, -q]}
         retries: 1
+      - name: test-design
+        agent: ...
+        review: {kind: design, risk: medium}   # who confirms follows `governance` (see below)
+
+``approval`` asks anyone (or the listed approvers) once. ``review`` asks for each role the
+project's governance profile names for that kind of work and risk: see qecore.governance.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ import yaml
 from pydantic import BaseModel, Field, field_validator
 
 from qecore.agents import get_agent
+from qecore.governance import Governance, Review
 from qecore.packs import load_pack
 
 
@@ -44,12 +51,30 @@ class Stage(BaseModel):
     approval: Approval | None = (
         None  # a person approves after the stage passes, before the next one
     )
+    review: Review | None = None  # people in roles confirm, by risk and governance profile
+
+    @field_validator("review")
+    @classmethod
+    def _one_gate(cls, review: Review | None, info: Any) -> Review | None:
+        if review is not None and info.data.get("approval") is not None:
+            raise ValueError("a stage has either approval or review, not both")
+        return review
+
+    @property
+    def gated(self) -> bool:
+        return self.approval is not None or self.review is not None
+
+    @property
+    def gate_when(self) -> str | None:
+        gate = self.approval or self.review
+        return gate.when if gate else None
 
 
 class Pipeline(BaseModel):
     name: str
     description: str = ""
     pack: str = "generic"
+    governance: Governance = Field(default_factory=Governance)
     stages: list[Stage]
     # Systems to tell how the run stands, e.g. [{github: {review_status: pending}}].
     notify: list[dict[str, dict[str, Any] | None]] = Field(default_factory=list)

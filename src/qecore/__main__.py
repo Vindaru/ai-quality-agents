@@ -4,6 +4,9 @@
     python -m qecore status [RUN_ID]
     python -m qecore approve RUN_ID STAGE --by "Your Name" [--note "..."]
     python -m qecore reject  RUN_ID STAGE --by "Your Name" --note "why"
+    python -m qecore send-back RUN_ID STAGE --by "Your Name" --note "what to change"
+        (review gates: add --role qa_lead, security_lead, ... when more than one is open)
+    python -m qecore ledger RUN_ID        # each stage's work, usage, review and handoff
     python -m qecore resume RUN_ID
     python -m qecore dashboard            # http://127.0.0.1:8090
     python -m qecore monitor tick         # run what is due, raise alerts (from cron or CI)
@@ -51,13 +54,34 @@ def _print_run(store: Store, run_id: str) -> None:
                 ]
             )
     if run["status"] == "waiting_approval":
-        stage = next(a["stage"] for a in store.approvals(run_id=run_id) if a["status"] == "pending")
-        print(
-            "\n  waiting for a person. To continue:\n"
-            f'    python -m qecore approve {run_id} {stage} --by "Your Name"'
-        )
+        gate = next(a for a in store.approvals(run_id=run_id) if a["status"] == "pending")
+        stage, roles = gate["stage"], gate.get("roles")
+        if roles is None:
+            print(
+                "\n  waiting for a person. To continue:\n"
+                f'    python -m qecore approve {run_id} {stage} --by "Your Name"'
+            )
+        else:
+            rnd = int(gate.get("round") or 1)
+            done = {r["role"] for r in store.reviews(run_id, stage) if r["round"] == rnd}
+            print(f"\n  waiting for review at {stage}. To continue, each of these confirms:")
+            for role in roles:
+                if role not in done:
+                    print(
+                        f"    python -m qecore approve {run_id} {stage} --role {role}"
+                        ' --by "Your Name"'
+                    )
     elif run["summary"]:
         print(f"\n  {run['summary']}")
+
+
+def _stage_names(store: Store, run_id: str) -> list[str] | None:
+    from qecore.pipeline import load_pipeline
+
+    try:
+        return [s.name for s in load_pipeline(store.run(run_id)["pipeline_path"]).stages]
+    except Exception:  # noqa: BLE001 - the file may have moved; fall back to the tasks
+        return None
 
 
 def _monitor(args: argparse.Namespace, store: Store, orch: Orchestrator) -> int:
@@ -106,12 +130,15 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("pipeline", type=Path)
     status = sub.add_parser("status", help="show a run, or the latest runs")
     status.add_argument("run_id", nargs="?")
-    for name in ("approve", "reject"):
-        p = sub.add_parser(name, help=f"{name} at an approval gate")
+    for name in ("approve", "reject", "send-back"):
+        p = sub.add_parser(name, help=f"{name} at an approval or review gate")
         p.add_argument("run_id")
         p.add_argument("stage")
         p.add_argument("--by", required=True, help="your name, recorded in the audit trail")
-        p.add_argument("--note", default="")
+        p.add_argument("--note", default="", required=name == "send-back")
+        p.add_argument("--role", help="the role you decide as, at a review gate")
+    book = sub.add_parser("ledger", help="each stage's work, usage, review and handoff")
+    book.add_argument("run_id")
     resume = sub.add_parser("resume", help="continue a run (after an approval or a restart)")
     resume.add_argument("run_id")
     kill = sub.add_parser("kill", help="stop every red team engagement now (the kill switch)")
@@ -157,19 +184,34 @@ def main(argv: list[str] | None = None) -> int:
                     f"{r['status']:<17} {r['verdict'] or '':<15} {r['pipeline']}"
                 )
         return 0
-    if args.command in ("approve", "reject"):
-        if not orch.decide(
-            args.run_id,
-            args.stage,
-            approve=args.command == "approve",
-            by=f"{args.by.strip()} (cli, unverified)" if args.by.strip() else "",
-            note=args.note,
-        ):
-            print(f"{args.stage} is not waiting for a decision in {args.run_id}")
+    if args.command in ("approve", "reject", "send-back"):
+        try:
+            decided = orch.decide(
+                args.run_id,
+                args.stage,
+                approve=args.command == "approve",
+                by=f"{args.by.strip()} (cli, unverified)" if args.by.strip() else "",
+                note=args.note,
+                role=args.role,
+                send_back=args.command == "send-back",
+            )
+        except ValueError as exc:
+            print(f"not recorded: {exc}")
             return 1
-        if args.command == "approve":
+        if not decided:
+            print(f"{args.stage} is not waiting for that decision in {args.run_id}")
+            return 1
+        if args.command != "reject":
             orch.advance(args.run_id)
         _print_run(store, args.run_id)
+        return 0
+    if args.command == "ledger":
+        from qecore import ledger
+
+        if store.run(args.run_id) is None:
+            print(f"no run {args.run_id}")
+            return 1
+        print(ledger.text(ledger.ledger(store, args.run_id, _stage_names(store, args.run_id))))
         return 0
     if args.command == "resume":
         orch.advance(args.run_id)

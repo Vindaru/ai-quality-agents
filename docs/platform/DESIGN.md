@@ -1,8 +1,9 @@
 # QE ecosystem: product design
 
-Status: **draft for review**. Nothing in this document is built yet unless the last section
-says so. It describes how the platform works as a QA and security organisation made of
+This document describes how the platform works as a QA and security organisation made of
 agents, with people owning every decision.
+
+Status: **step 1 of the build order, the spine, is done** (section 14). The rest is design.
 
 ## 0. Positioning
 
@@ -297,8 +298,9 @@ claims, are what the product shows a customer.
 The parts that set the product apart come first. Commodity parts come later, through
 adapters.
 
-1. **The spine:** the new records, governance profiles and review policy, the ledger and
-   AgentUsage. Everything else hands work over through these.
+1. **The spine** (done): the new records, governance profiles and review policy, the ledger
+   and AgentUsage. Everything else hands work over through these. See "Governance, reviews
+   and the ledger" in README.md.
 2. **The benchmark:** the planted-defect system, with the stages that exist today scored from
    the first day.
 3. **Intake and clarification:** Brief and a generic Atlas, with citations, batched questions,

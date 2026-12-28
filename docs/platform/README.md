@@ -5,6 +5,9 @@ agents. People approve at the gates the pipeline names, and a dashboard shows wh
 doing. The core is generic. Domain rules, such as healthcare's PHI patterns and HIPAA mapping, live
 in **packs**.
 
+The phases below built the platform. The product design that comes next is in
+[DESIGN.md](DESIGN.md): a QA and security organisation of agents, each role owned by a person.
+
 - **Phase 0** is the foundation: the data model, the event store, the durable orchestrator,
   tracing with optional Langfuse export, and the dashboard.
 - **Phase 1** connects the existing agents as native stages. They hand back **records**
@@ -12,6 +15,9 @@ in **packs**.
   traceability matrix from those records, and the release gates read their coverage from it.
 - **Release shield and eval drift** run on every release: a security tripwire on the changed
   code, and every AI metric compared with the last release (see below).
+- **The spine** (step 1 of the design) decides who confirms what: governance profiles,
+  reviews by role and risk, sending work back, the requirements baseline, and a ledger of
+  every handoff with each agent's tokens, tool calls and progress (see below).
 - **Phase 6** is the monitor: pipelines on a schedule, alerts when a run is worse than the one
   before it, and trends on the dashboard (see below).
 - **Phase 5** runs a second product, ClaimStream (Java and Python), through the same core with
@@ -401,6 +407,83 @@ those run too. Root cause reads all 12 failures as known defects, not as this ch
 python -m qecore run pipelines/claimstream-qe.yaml
 ```
 
+## Governance, reviews and the ledger
+
+A stage with `approval` asks anyone, or the listed approvers, once. A stage with `review` asks
+each role the project's **governance profile** names for that kind of work and its risk:
+
+```yaml
+governance:
+  profile: strict            # lean, standard (default), strict or regulated
+  team:                      # who holds each role; checked when the dashboard has sign-in
+    qa_lead: [group:qa-leads]
+    security_lead: [sec.lead@example.com]
+    qa_manager: [group:qa-managers]
+  overrides:                 # any cell of the table below, per kind and risk
+    design: {high: [qa_lead, security_lead]}
+stages:
+  - name: test-design
+    agent: ...
+    review: {kind: design, risk: medium, high_when: [p1_cases]}   # P1 cases make it high
+  - name: release-readiness
+    agent: release_readiness
+    review: {kind: release}
+```
+
+| Profile | Low risk | Medium risk | High risk | Release gate |
+|---|---|---|---|---|
+| lean | owner | owner | the stage's lead | the lead |
+| standard | owner | the stage's lead | both leads | both leads |
+| strict | owner | the stage's lead | both leads | both leads, then the QA manager |
+| regulated | the stage's lead | the stage's lead | both leads | both leads, the QA manager and compliance |
+
+- **The stage's lead:** the QA Lead, or the Security Lead for a stage with `discipline: security`.
+- **Other kinds of work:**
+  - `clarification` is confirmed by the product owner;
+  - `planning` by the leads;
+  - `handoff` by stakeholders and the UAT team.
+- **Rules in every profile:**
+  - each role is a separate decision, and one person fills one role per gate;
+  - the author of the work (`AgentResult.author`) cannot confirm it;
+  - an open critical security finding (`ai_attacks_succeeded`, `open_security_findings_high`)
+    adds the Security Lead to the release gate, even in `lean`. One rejection stops the gate,
+    so their decision cannot be outvoted.
+- **Send back** returns work to its stage with a note: the stage runs again, its agent gets
+  the notes as `ctx.feedback`, and the gate starts a new round. Earlier decisions stay on
+  record.
+- **The requirements baseline:** confirming a `clarification` stage records each requirement's
+  hash, so a later change is noticed.
+
+```bash
+python -m qecore approve RUN_ID test-design --role qa_lead --by "Ana"
+```
+
+```bash
+python -m qecore send-back RUN_ID test-design --by "Ana" --note "add the 31-day boundary"
+```
+
+```bash
+python -m qecore ledger RUN_ID
+```
+
+**The ledger** shows, for each stage:
+- its agent, status, attempts and send-backs;
+- the records it handed on, and to which stage;
+- what it used: tokens in and out, cost, tool calls and failures;
+- its progress, counted in work items (an agent reports it with `ctx.progress(done, planned)`
+  and `work_done`/`work_planned`);
+- each role's decision, and who it is still waiting for.
+
+The dashboard shows the same ledger under each run. The review queue says which roles each
+gate still needs. `pipelines/governed-release.yaml` runs all of this with no services to
+start.
+
+New record types, for the stages the design adds:
+- clarification: `source`, `question`, `flag`;
+- planning: `plan`, `estimate`, `work_item`;
+- execution and release: `test_run`, `risk_acceptance`;
+- handoff: `document`.
+
 ## Monitor
 
 `pipelines/monitor.yaml` says what runs when, and where alerts go:
@@ -565,4 +648,5 @@ QE_AUTH=proxy QE_AUTH_PROXY_SECRET=... python -m qecore dashboard
 | 3. Analysis | Root causes across runs (new, recurring, flaky, environment, with suspect files), an explained release risk score | done |
 | 4. Red team | AI red team (OWASP LLM Top 10, mutators, canaries) and an AppSec probe (OpenAPI-driven), under rules of engagement: scope, window, sign-off, non-destructive, budget, kill switch, audit | done |
 | 5. Second product | ClaimStream through the same core, with generic JUnit and coverage-map readers and no product adapter | done |
+| Spine (design step 1) | Governance profiles, role reviews with separation of duties, send-back, baselines, the handoff ledger with agent usage and progress | done |
 | 6. Monitor | Scheduled runs (cron and intervals, one run per slot), alerts on change (webhook, masked), trends on the dashboard | done |
