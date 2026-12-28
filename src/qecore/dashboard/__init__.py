@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from qecore import traceability
 from qecore.orchestrator import Orchestrator
 from qecore.packs import load_pack
 from qecore.pipeline import load_pipeline
@@ -112,7 +113,24 @@ def create_app(
             "events": store.events(run_id)[-300:],
             "spans": store.spans(run_id),
             "compliance": load_pack(record["pack"]).compliance,
+            "records": store.record_counts(run_id),
+            "traceability": traceability.build(lambda kind: store.records(run_id, kind)),
+            # What the person at an open gate is approving: that stage's records.
+            "gate_records": next(
+                (
+                    store.records(run_id, stage=a["stage"])[:1000]
+                    for a in store.approvals(run_id=run_id)
+                    if a["status"] == "pending"
+                ),
+                [],
+            ),
         }
+
+    @app.get("/api/runs/{run_id}/records")
+    def records(run_id: str, kind: str | None = None, stage: str | None = None) -> list[dict]:
+        if store.run(run_id) is None:
+            raise HTTPException(404, "no such run")
+        return store.records(run_id, kind, stage)
 
     @app.post("/api/runs/{run_id}/resume", status_code=202)
     def resume(run_id: str) -> dict[str, str]:

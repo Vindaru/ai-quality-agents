@@ -1,0 +1,26 @@
+# Drill: CareFlow with a planted product bug (approving a request stores "denied").
+# Shows the path a real defect takes: failing test -> triage -> defect on REQ-102 -> NO-GO.
+# The bug is switched on by CAREFLOW_FAULT for this run's app server only; no code changes.
+name: careflow-defect-drill
+description: Planted product bug. Expect a defect on REQ-102 and a NO-GO.
+pack: healthcare
+
+stages:
+  - name: test-design
+    agent: careflow
+    params: {step: plan}
+
+  - name: run-tests
+    agent: careflow
+    params:
+      step: run
+      env: {CAREFLOW_FAULT: approve-status, QE_PORT: "3110"}  # own server, not a dev one
+
+  - name: triage
+    agent: careflow
+    params: {step: triage}
+
+  - name: release-readiness
+    agent: release_readiness
+    approval:
+      prompt: Release sign-off. Read the release gates and traceability below, then decide.

@@ -13,12 +13,13 @@ import os
 import socket
 import threading
 import traceback
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from qecore.agents import AgentContext, AgentResult, get_agent
 from qecore.guard import SensitiveDataGuard
-from qecore.model import ApprovalStatus, RunStatus, TaskStatus
+from qecore.model import ApprovalStatus, RunStatus, TaskStatus, record_key, record_kind
 from qecore.packs import Pack, load_pack
 from qecore.pipeline import Pipeline, Stage, load_pipeline
 from qecore.store import Store
@@ -172,7 +173,11 @@ class Orchestrator:
                 return self._finish(
                     run_id, RunStatus.FAILED, f"{stage.name} failed: {last['summary']}"
                 )
-            if stage.approval and last["status"] == TaskStatus.PASSED:
+            needs_review = stage.approval is not None and (
+                stage.approval.when is None
+                or (last["output"] or {}).get("metrics", {}).get(stage.approval.when, 0) > 0
+            )
+            if needs_review and last["status"] == TaskStatus.PASSED:
                 gate = self.store.approval(run_id, stage.name)
                 if gate is None:
                     self.store.request_approval(run_id, stage.name, stage.approval.prompt)
@@ -229,6 +234,9 @@ class Orchestrator:
                 log=lambda message, s=stage.name: self.store.event(
                     run_id, "stage.log", stage=s, message=guard.mask(message)
                 ),
+                records=lambda kind, s=stage.name: [
+                    r for r in self.store.records(run_id, kind) if r["_stage"] != s
+                ],
             )
             error = ""
             with tracer.span(
@@ -244,8 +252,18 @@ class Orchestrator:
                     summary=result.summary,
                     metrics=result.metrics,
                     tokens=result.tokens,
+                    records=dict(Counter(record_kind(r) for r in result.records)),
                 )
             status = TaskStatus.PASSED if result.passed else TaskStatus.FAILED
+            self.store.replace_records(
+                run_id,
+                stage.name,
+                task_id,
+                [
+                    (record_kind(r), record_key(r), guard.mask(r.model_dump()))
+                    for r in result.records
+                ],
+            )
             self.store.finish_task(
                 task_id,
                 status,

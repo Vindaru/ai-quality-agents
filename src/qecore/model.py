@@ -60,12 +60,17 @@ class TestCase(BaseModel):
     requirement_id: str
     title: str
     technique: str = "acceptance"  # acceptance, boundary, partition, role, ...
+    priority: str = "P2"
+    source: str = ""  # the criterion or rule it checks, e.g. AC-101.1
+    origin: str = "rule-engine"  # rule-engine, llm or human: a reviewer looks harder at llm
     status: str = "draft"  # draft -> approved -> automated
 
 
 class TestResult(BaseModel):
     test_id: str
     status: str  # passed, failed, skipped, flaky
+    requirement_id: str = ""
+    project: str = ""  # browser, device or suite it ran in
     duration_ms: int = 0
     message: str = ""
 
@@ -82,3 +87,26 @@ class Defect(BaseModel):
 class Risk(BaseModel):
     score: float  # 0 (none) to 1 (do not ship)
     reasons: list[str] = Field(default_factory=list)
+
+
+# --- records: what agents hand back, stored per run and stage ---------------------------------
+
+RECORD_TYPES: dict[str, type[BaseModel]] = {
+    "requirement": Requirement,
+    "test_case": TestCase,
+    "test_result": TestResult,
+    "defect": Defect,
+}
+_KIND = {cls: kind for kind, cls in RECORD_TYPES.items()}
+_KEY = {"requirement": "id", "test_case": "id", "test_result": "test_id", "defect": "fingerprint"}
+
+
+def record_kind(record: BaseModel) -> str:
+    try:
+        return _KIND[type(record)]
+    except KeyError:
+        raise TypeError(f"{type(record).__name__} is not a record type") from None
+
+
+def record_key(record: BaseModel) -> str:
+    return str(getattr(record, _KEY[record_kind(record)]))

@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel
+
 from qecore.guard import SensitiveDataGuard
 from qecore.packs import Pack
 
@@ -30,6 +32,8 @@ class AgentContext:
     pack: Pack
     guard: SensitiveDataGuard
     log: Callable[[str], None] = lambda message: None
+    # Records earlier stages of this run produced, by kind: requirement, test_case, ...
+    records: Callable[[str], list[dict[str, Any]]] = lambda kind: []
 
 
 @dataclass
@@ -40,6 +44,8 @@ class AgentResult:
     metrics: dict[str, float] = field(default_factory=dict)  # numbers the release gates read
     tokens: int = 0
     cost_usd: float = 0.0
+    # Requirement, TestCase, TestResult and Defect objects. A rerun of the stage replaces them.
+    records: list[BaseModel] = field(default_factory=list)
 
 
 Agent = Callable[[AgentContext], AgentResult]
@@ -55,7 +61,7 @@ def agent(name: str) -> Callable[[Agent], Agent]:
 
 
 def get_agent(name: str) -> Agent:
-    from qecore.agents import builtin  # noqa: F401 - registers the built-in agents
+    from qecore.agents import builtin, careflow, evals  # noqa: F401 - register the agents
 
     if name not in REGISTRY:
         raise ValueError(f"unknown agent {name!r}; registered: {', '.join(sorted(REGISTRY))}")

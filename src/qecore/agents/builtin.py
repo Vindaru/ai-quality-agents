@@ -10,11 +10,13 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
+from qecore import traceability
 from qecore.agents import AgentContext, AgentResult, agent
 from qecore.model import AcceptanceCriterion, Requirement, Verdict
 
@@ -75,19 +77,23 @@ def requirements_agent(ctx: AgentContext) -> AgentResult:
             "acceptance_criteria": criteria,
             "untestable_requirements": len(untestable),
         },
+        records=reqs,
     )
 
 
-@agent("command")
-def command_agent(ctx: AgentContext) -> AgentResult:
+def run_command(
+    ctx: AgentContext,
+    cmd: list[str],
+    cwd: Path,
+    timeout: float,
+    env: dict[str, str] | None = None,
+) -> tuple[str, int]:
     """Run a command given as a list (never through a shell). Commands come from the pipeline
-    file, which is reviewed configuration; an agent's or a model's output never becomes one."""
-    cmd = ctx.params["cmd"]
+    file or an adapter's fixed table, never from an agent's or a model's output."""
     if not isinstance(cmd, list) or not cmd or not all(isinstance(c, str) for c in cmd):
-        raise ValueError("command agent: params.cmd must be a non-empty list of strings")
+        raise ValueError("params.cmd must be a non-empty list of strings")
     if cmd[0] == "python":  # the interpreter running the platform, so its virtualenv is used
         cmd = [sys.executable, *cmd[1:]]
-    cwd = (ctx.workdir / ctx.params.get("cwd", ".")).resolve()
     ctx.log(f"$ {' '.join(cmd)}  (in {cwd})")
     try:
         proc = subprocess.run(
@@ -95,19 +101,32 @@ def command_agent(ctx: AgentContext) -> AgentResult:
             cwd=cwd,
             capture_output=True,
             text=True,
-            timeout=float(ctx.params.get("timeout", 600)),
+            timeout=timeout,
+            env={**os.environ, **env} if env else None,
+            stdin=subprocess.DEVNULL,  # a tool waiting for input fails fast instead of hanging
         )
-        out, code = proc.stdout + proc.stderr, proc.returncode
+        return proc.stdout + proc.stderr, proc.returncode
     except subprocess.TimeoutExpired as exc:
-        out, code = f"{exc.stdout or ''}{exc.stderr or ''}\ntimed out after {exc.timeout} s", -1
+        return f"{exc.stdout or ''}{exc.stderr or ''}\ntimed out after {exc.timeout} s", -1
     except FileNotFoundError:
-        out, code = f"command not found: {cmd[0]}", 127
+        return f"command not found: {cmd[0]}", 127
+
+
+def tail_of(ctx: AgentContext, out: str, lines: int = 25) -> str:
+    return ctx.guard.mask("\n".join(out.rstrip().splitlines()[-lines:]))
+
+
+@agent("command")
+def command_agent(ctx: AgentContext) -> AgentResult:
+    """Run an existing tool and read its exit code and the metrics it prints."""
+    cwd = (ctx.workdir / ctx.params.get("cwd", ".")).resolve()
+    out, code = run_command(ctx, ctx.params.get("cmd"), cwd, float(ctx.params.get("timeout", 600)))
 
     metrics: dict[str, float] = {}
     for name, pattern in (ctx.params.get("metrics") or {}).items():
         if match := re.search(pattern, out, re.M):
             metrics[name] = float(match[1])
-    tail = ctx.guard.mask("\n".join(out.rstrip().splitlines()[-int(ctx.params.get("tail", 25)) :]))
+    tail = tail_of(ctx, out, int(ctx.params.get("tail", 25)))
     passed = code in ctx.params.get("pass_codes", [0])
     last = next((line for line in reversed(tail.splitlines()) if line.strip()), "")
     return AgentResult(
@@ -127,6 +146,8 @@ def release_readiness_agent(ctx: AgentContext) -> AgentResult:
         for name, value in (out.get("metrics") or {}).items():
             metrics[name] = metrics.get(name, 0) + value
     metrics["failed_stages"] = sum(1 for s in ctx.statuses.values() if s == "failed")
+    trace = traceability.build(ctx.records)
+    metrics.update(trace["metrics"])  # counted once, from the records, not summed per stage
 
     rows, blockers, review = [], [], []
     for gate in ctx.pack.release_gates.values():
@@ -161,5 +182,6 @@ def release_readiness_agent(ctx: AgentContext) -> AgentResult:
             "gates": rows,
             "reasons": reasons,
             "pack": ctx.pack.lineage,
+            "traceability": trace["totals"],
         },
     )

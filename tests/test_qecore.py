@@ -107,16 +107,22 @@ def _readiness(pack: str, metrics: dict[str, float], statuses: dict[str, str] | 
     return release_readiness_agent(ctx)
 
 
+ALL_CLEAR = {
+    "sensitive_data_leaks": 0,
+    "requirements_without_tests": 0,
+    "p1_tests_failing": 0,
+    "product_defects": 0,
+}
+
+
 def test_release_readiness_go_only_when_every_blocking_gate_is_measured():
-    assert _readiness("generic", {"sensitive_data_leaks": 0}).output["verdict"] == "GO"
-    review = _readiness("generic", {})
+    assert _readiness("generic", ALL_CLEAR).output["verdict"] == "GO"
+    review = _readiness("generic", {"sensitive_data_leaks": 0})
     assert review.output["verdict"] == "GO WITH REVIEW" and "not measured" in review.summary
-    blocked = _readiness("generic", {"sensitive_data_leaks": 2})
+    blocked = _readiness("generic", {**ALL_CLEAR, "sensitive_data_leaks": 2})
     assert blocked.output["verdict"] == "NO-GO" and not blocked.passed
-    assert (
-        _readiness("generic", {"sensitive_data_leaks": 0}, {"x": "failed"}).output["verdict"]
-        == "NO-GO"
-    )
+    failed = _readiness("generic", ALL_CLEAR, {"x": "failed"})
+    assert failed.output["verdict"] == "NO-GO"
 
 
 # --- orchestrator ---------------------------------------------------------------------------------

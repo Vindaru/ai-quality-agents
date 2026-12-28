@@ -29,6 +29,8 @@ from qecore.packs import load_pack
 
 class Approval(BaseModel):
     prompt: str
+    # Ask only when this metric of the stage is above 0, e.g. heals_awaiting_review.
+    when: str | None = None
 
 
 class Stage(BaseModel):

@@ -17,6 +17,17 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS records (
+    run_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    kind TEXT NOT NULL,       -- requirement, test_case, test_result, defect
+    key TEXT NOT NULL,        -- its id, test id or fingerprint
+    data TEXT NOT NULL,
+    PRIMARY KEY (run_id, stage, kind, key)
+);
+CREATE INDEX IF NOT EXISTS records_kind ON records (run_id, kind);
+
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY,
     pipeline TEXT NOT NULL,
@@ -280,6 +291,38 @@ class Store:
         return self._all(sql + " ORDER BY a.requested_at", tuple(params))
 
     # --- spans ----------------------------------------------------------------------------------
+
+    def replace_records(
+        self, run_id: str, stage: str, task_id: str, rows: list[tuple[str, str, dict[str, Any]]]
+    ) -> None:
+        """Store a stage's records, replacing what an earlier attempt of the stage stored."""
+        with self._lock, self._conn() as db:
+            db.execute("DELETE FROM records WHERE run_id = ? AND stage = ?", (run_id, stage))
+            db.executemany(
+                "INSERT OR REPLACE INTO records (run_id, stage, task_id, kind, key, data)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                [(run_id, stage, task_id, kind, key, json.dumps(data)) for kind, key, data in rows],
+            )
+
+    def records(
+        self, run_id: str, kind: str | None = None, stage: str | None = None
+    ) -> list[dict[str, Any]]:
+        sql, args = "SELECT * FROM records WHERE run_id = ?", [run_id]
+        if kind:
+            sql, args = sql + " AND kind = ?", [*args, kind]
+        if stage:
+            sql, args = sql + " AND stage = ?", [*args, stage]
+        rows = self._all(sql + " ORDER BY rowid", tuple(args))
+        return [{**r["data"], "_stage": r["stage"], "_kind": r["kind"]} for r in rows]
+
+    def record_counts(self, run_id: str) -> dict[str, dict[str, int]]:
+        out: dict[str, dict[str, int]] = {}
+        for r in self._all(
+            "SELECT stage, kind, COUNT(*) AS n FROM records WHERE run_id = ? GROUP BY stage, kind",
+            (run_id,),
+        ):
+            out.setdefault(r["stage"], {})[r["kind"]] = r["n"]
+        return out
 
     def add_span(self, span: dict[str, Any]) -> None:
         self._write(

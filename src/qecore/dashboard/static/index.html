@@ -41,6 +41,7 @@
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { font-size: 12px; color: var(--muted); font-weight: 600; }
   td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.num, td.nowrap { white-space: nowrap; }
   .run-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 6px; }
   .run-head h3 { margin: 0; font-size: 18px; }
   .gate { border: 1px solid var(--wait); background: var(--wait-bg); border-radius: 8px; padding: 12px; margin: 12px 0; }
@@ -83,6 +84,13 @@ function h(tag, attrs, ...kids) {
   }
   for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false)
     el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+// Sections a person opened stay open when the page refreshes (the detail is rebuilt every 2 s).
+const openFolds = new Set();
+function fold(key, label, ...content) {
+  const el = h("details", { open: openFolds.has(key) }, h("summary", { class: "small" }, label), ...content);
+  el.addEventListener("toggle", () => el.open ? openFolds.add(key) : openFolds.delete(key));
   return el;
 }
 const api = (path, opts) => fetch(path, opts).then(async r => { if (!r.ok) throw new Error((await r.json()).detail || r.statusText); return r.json(); });
@@ -165,7 +173,7 @@ function renderDetail(d) {
       h("td", { class: "num" }, last ? dur(last.duration_ms ?? Math.round((Date.now() / 1000 - last.started_at) * 1000)) : ""),
       h("td", {}, last ? last.summary || (last.status === "running" ? "working…" : "") : "",
         appr ? h("div", { class: "small" }, chip(appr.status, appr.status === "pending" ? "approval pending" : `${appr.status} by ${appr.decided_by}`), appr.note ? " " + appr.note : "") : null,
-        last && last.output && last.output.tail ? h("details", {}, h("summary", { class: "small" }, "output"), h("pre", {}, last.output.tail)) : null));
+        last && last.output && last.output.tail ? fold("out:" + name, "output", h("pre", {}, last.output.tail)) : null));
   });
 
   const pending = d.approvals.find(a => a.status === "pending");
@@ -174,6 +182,7 @@ function renderDetail(d) {
     const name = h("input", { placeholder: "Your name", value: approver, "aria-label": "Your name" });
     const note = h("input", { placeholder: "Note (optional)", "aria-label": "Note" });
     gate = h("div", { class: "gate" }, h("strong", {}, "Approval needed: " + pending.stage), h("div", {}, pending.prompt),
+      reviewTable(d.gate_records),
       h("div", { class: "row" }, name, note,
         h("button", { onclick: () => decide(r.id, pending.stage, true, note, name) }, "Approve"),
         h("button", { class: "danger", onclick: () => decide(r.id, pending.stage, false, note, name) }, "Reject")));
@@ -185,11 +194,11 @@ function renderDetail(d) {
     h("tbody", {}, release.output.gates.map(g => h("tr", {}, h("td", {}, g.gate), h("td", { class: "num" }, g.value ?? "–"), h("td", { class: "num" }, g.max),
       h("td", {}, g.blocks ? "yes" : "no"), h("td", {}, chip(g.state === "pass" ? "passed" : g.state === "fail" ? "failed" : "pending", g.state))))))) : null;
 
-  const events = h("details", {}, h("summary", { class: "small" }, `Audit trail (${d.events.length} events)`),
+  const events = fold("events", `Audit trail (${d.events.length} events)`,
     h("table", {}, h("tbody", {}, d.events.map(e => h("tr", {}, h("td", { class: "small muted" }, when(e.ts)), h("td", { class: "small" }, e.kind),
       h("td", { class: "small" }, Object.entries(e.data).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ")))))));
 
-  const compliance = Object.keys(d.compliance || {}).length ? h("details", {}, h("summary", { class: "small" }, "Compliance mapping (" + r.pack + " pack)"),
+  const compliance = Object.keys(d.compliance || {}).length ? fold("compliance", "Compliance mapping (" + r.pack + " pack)",
     h("table", {}, h("tbody", {}, Object.entries(d.compliance).flatMap(([std, items]) => Object.entries(items).map(([ctl, how]) =>
       h("tr", {}, h("td", { class: "small" }, std + " " + ctl), h("td", { class: "small" }, how))))))) : null;
 
@@ -203,9 +212,49 @@ function renderDetail(d) {
       : r.summary ? h("p", {}, r.summary) : null,
     gate,
     h("table", {}, h("thead", {}, h("tr", {}, ["Stage", "Status", "Time", "Result"].map(t => h("th", {}, t)))), h("tbody", {}, rows)),
-    gates, h("div", { style: "margin-top:12px" }, events), compliance,
+    gates, traceTable(d.traceability), h("div", { style: "margin-top:12px" }, events), compliance,
     stale ? h("div", { style: "margin-top:12px" }, h("button", { class: "secondary", onclick: async () => { await api(`/api/runs/${r.id}/resume`, { method: "POST" }); refresh(); } }, "Resume (after a restart)")) : null,
   ].filter(Boolean));
+}
+
+const resultChip = s => chip({ passed: "passed", failed: "failed", flaky: "pending", skipped: "queued" }[s] || "queued", s);
+const STATE = { passing: "passed", failing: "failed", "no tests": "failed", "partly run": "pending", planned: "queued" };
+
+// What the person at a gate is approving: the test cases the stage designed, by requirement.
+function reviewTable(records) {
+  const cases = (records || []).filter(r => r._kind === "test_case");
+  if (!cases.length) return null;
+  const reqs = Object.fromEntries(records.filter(r => r._kind === "requirement").map(r => [r.id, r]));
+  const byReq = {};
+  for (const c of cases) (byReq[c.requirement_id] ||= []).push(c);
+  const drafted = cases.filter(c => c.origin === "llm").length;
+  return h("div", { style: "margin-top:10px" },
+    h("div", { class: "small" }, `${cases.length} test cases for ${Object.keys(byReq).length} requirements`,
+      drafted ? [" · ", h("strong", {}, `${drafted} drafted by a model`)] : " · all from the rule engine"),
+    h("div", { style: "max-height:340px; overflow:auto; margin-top:6px; background:#fff; border-radius:6px" },
+      h("table", {}, h("thead", {}, h("tr", {}, ["Case", "Title", "Technique", "Priority", "From"].map(t => h("th", {}, t)))),
+        h("tbody", {}, Object.entries(byReq).flatMap(([req, list]) => [
+          h("tr", {}, h("td", { colspan: 5, class: "small", style: "background:var(--bg)" }, h("strong", {}, req), " ", (reqs[req] || {}).title || "")),
+          ...list.map(c => h("tr", {}, h("td", { class: "small nowrap" }, c.id), h("td", { class: "small" }, c.title), h("td", { class: "small" }, c.technique),
+            h("td", { class: "small" }, c.priority), h("td", { class: "small nowrap" }, c.origin === "llm" ? chip("pending", "model") : c.origin))),
+        ])))));
+}
+
+function traceTable(t) {
+  if (!t || !t.requirements.length) return null;
+  const m = t.metrics;
+  const head = [`${t.totals.requirements} requirements`, `${t.totals.test_cases} test cases`, `${t.totals.results} results`, `${t.totals.defects} defects`].join(" · ");
+  return h("div", { style: "margin-top:14px" }, h("h2", {}, "Traceability"), h("div", { class: "small muted" }, head,
+      m.requirements_without_tests ? ` · ${m.requirements_without_tests} requirements without tests` : ""),
+    h("table", {}, h("thead", {}, h("tr", {}, ["Requirement", "Priority", "Cases", "Results", "Defects", "State"].map(x => h("th", {}, x)))),
+      h("tbody", {}, t.requirements.map(r => h("tr", {},
+        h("td", {}, fold("req:" + r.id, h("span", {}, h("strong", {}, r.id), " ", r.title),
+          h("table", {}, h("tbody", {}, r.cases.map(c => h("tr", {}, h("td", { class: "small nowrap" }, c.id), h("td", { class: "small" }, c.title),
+            h("td", {}, resultChip(c.result)), h("td", { class: "small muted" }, c.message || "")))))),
+          r.defects.map(d => h("div", { class: "small", style: "margin-top:4px" }, chip("failed", d.category), " ", d.title, h("div", { class: "muted" }, d.evidence)))),
+        h("td", {}, r.priority), h("td", { class: "num" }, r.cases.length),
+        h("td", { class: "small" }, Object.entries(r.counts).map(([k, n]) => `${n} ${k}`).join(", ")),
+        h("td", { class: "num" }, r.defects.length), h("td", {}, chip(STATE[r.state] || "queued", r.state)))))));
 }
 
 async function refresh() {
