@@ -1,0 +1,38 @@
+# The spine end to end, with no services to start: requirements confirmed by the product
+# owner, checks confirmed by risk, and a release gate whose reviewers follow the project's
+# governance profile. Try `profile: lean` or `regulated` and watch the gates change.
+name: governed-release
+description: Governance profiles, role reviews, send-back and the handoff ledger, on CareFlow's requirements.
+pack: healthcare
+
+governance:
+  profile: strict          # the manager reviews the release gate only, never the stages
+  team: {}                 # who holds each role, e.g. qa_lead: [group:qa-leads]. Empty: anyone,
+                           # marked unverified, on a dashboard without sign-in.
+  rules:
+    risk_acceptance_expires_days: 90
+
+stages:
+  - name: requirements
+    agent: requirements
+    params: {path: ../qe-platform/requirements}
+    review:
+      kind: clarification
+      prompt: Are these the requirements, and their acceptance criteria, for this release?
+
+  - name: guard-checks
+    agent: command
+    params:
+      cmd: [python, -m, pytest, -p, no:cacheprovider, ../tests/test_phi_guard.py]
+      metrics: {tests_failed: '(\d+) failed'}
+      summary: '\d+ passed.*'
+    review:
+      kind: execution
+      risk: low                 # an owner confirms, unless a test failed
+      high_when: [tests_failed]
+
+  - name: release-readiness
+    agent: release_readiness
+    review:
+      kind: release
+      prompt: Ship this release? Every role below confirms; one person per role.

@@ -138,6 +138,8 @@ def command_agent(ctx: AgentContext) -> AgentResult:
         summary=f"exit {code}: {last[:160]}" if last else f"exit {code}",
         output={"exit_code": code, "tail": tail},
         metrics=metrics,
+        tool_calls={Path(str(ctx.params.get("cmd")[0])).name: 1},
+        tool_failures=0 if passed else 1,
     )
 
 

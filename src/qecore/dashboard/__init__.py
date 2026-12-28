@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from qecore import monitor, traceability
+from qecore import ledger, monitor, traceability
 from qecore.auth import AuthConfig, Identity
 from qecore.orchestrator import Orchestrator
 from qecore.packs import load_pack
@@ -31,7 +31,9 @@ class StartRun(BaseModel):
 
 
 class Decision(BaseModel):
-    approve: bool
+    approve: bool = False
+    send_back: bool = False  # return the work to its stage, with the note as what to change
+    role: str | None = Field(None, max_length=40)  # at a review gate: the role decided as
     by: str = Field("", max_length=80)  # ignored when single sign-on says who it is
     note: str = Field("", max_length=500)
 
@@ -98,6 +100,7 @@ def create_app(
                                 "agent": s.agent,
                                 "approval": bool(s.approval),
                                 "approvers": s.approval.approvers if s.approval else [],
+                                "review": s.review.model_dump() if s.review else None,
                             }
                             for s in p.stages
                         ],
@@ -126,23 +129,34 @@ def create_app(
         record = store.run(run_id)
         if record is None:
             raise HTTPException(404, "no such run")
-        stages = []
+        stages: list[dict[str, object]] = []
+        governance: dict[str, object] = {}
         # The file may have changed since the run started; its tasks still show.
         with contextlib.suppress(Exception):
+            pipeline = load_pipeline(record["pipeline_path"])
+            governance = {
+                "profile": pipeline.governance.profile,
+                "team": pipeline.governance.team,
+            }
             stages = [
                 {
                     "name": s.name,
                     "agent": s.agent,
                     "approval": bool(s.approval),
                     "approvers": s.approval.approvers if s.approval else [],
+                    "review": s.review.model_dump() if s.review else None,
                 }
-                for s in load_pipeline(record["pipeline_path"]).stages
+                for s in pipeline.stages
             ]
         return {
             "run": record,
             "stages": stages,
             "tasks": store.tasks(run_id),
             "approvals": store.approvals(run_id=run_id),
+            "governance": governance,
+            "ledger": ledger.ledger(
+                store, run_id, [str(s["name"]) for s in stages] if stages else None
+            ),
             "events": store.events(run_id)[-300:],
             "spans": store.spans(run_id),
             "compliance": load_pack(record["pack"]).compliance,
@@ -179,13 +193,25 @@ def create_app(
         if run is None:
             raise HTTPException(404, "no such run")
         try:
-            gate = load_pipeline(run["pipeline_path"]).stage(stage).approval
+            pipeline = load_pipeline(run["pipeline_path"])
+            gate = pipeline.stage(stage).approval
         except (StopIteration, FileNotFoundError):
-            gate = None
+            pipeline, gate = None, None
         approvers = gate.approvers if gate else []
+        role = body.role
+        pending = store.approval(run_id, stage)
+        if pending is not None and pending.get("roles") is not None:
+            open_roles = _open_roles(pending)
+            if role is None and len(open_roles) == 1:
+                role = open_roles[0]
+            if role is None:
+                raise HTTPException(422, f"say which role you decide as: {', '.join(open_roles)}")
+            # Who holds the role, from the pipeline's governance team; empty means anyone.
+            approvers = pipeline.governance.team.get(role, []) if pipeline else []
         if who.verified:
             if not who.may_approve(approvers):
-                raise HTTPException(403, f"{who.user} is not an approver for {stage}")
+                label = f"{role} at {stage}" if role else stage
+                raise HTTPException(403, f"{who.user} is not an approver for {label}")
             by = who.user
         elif approvers:
             raise HTTPException(403, f"{stage} names its approvers, so it needs single sign-on")
@@ -193,11 +219,48 @@ def create_app(
             if not body.by.strip():
                 raise HTTPException(422, "type your name: this dashboard has no sign-in")
             by = f"{body.by.strip()} (unverified)"
-        if not orch.decide(run_id, stage, approve=body.approve, by=by, note=body.note):
-            raise HTTPException(409, "this gate is not waiting for a decision")
-        if body.approve:
+        try:
+            decided = orch.decide(
+                run_id,
+                stage,
+                approve=body.approve,
+                by=by,
+                note=body.note,
+                role=role,
+                send_back=body.send_back,
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        if not decided:
+            raise HTTPException(409, "this gate is not waiting for that decision")
+        if body.approve or body.send_back:
             advance(run_id)
-        return {"run_id": run_id, "stage": stage, "approved": body.approve}
+        return {
+            "run_id": run_id,
+            "stage": stage,
+            "approved": body.approve,
+            "sent_back": body.send_back,
+            "role": role,
+        }
+
+    def _open_roles(gate: dict[str, object]) -> list[str]:
+        rnd = int(gate.get("round") or 1)  # type: ignore[arg-type]
+        done = {
+            r["role"]
+            for r in store.reviews(str(gate["run_id"]), str(gate["stage"]))
+            if r["round"] == rnd
+        }
+        return [r for r in gate.get("roles") or [] if r not in done]  # type: ignore[union-attr]
+
+    @app.get("/api/runs/{run_id}/ledger")
+    def run_ledger(run_id: str) -> dict[str, object]:
+        record = store.run(run_id)
+        if record is None:
+            raise HTTPException(404, "no such run")
+        names = None
+        with contextlib.suppress(Exception):
+            names = [s.name for s in load_pipeline(record["pipeline_path"]).stages]
+        return ledger.ledger(store, run_id, names)
 
     @app.get("/api/redteam/kill")
     def kill_state() -> dict[str, object]:
@@ -218,7 +281,13 @@ def create_app(
 
     @app.get("/api/approvals")
     def approvals(status: str | None = "pending") -> list[dict[str, object]]:
-        return store.approvals(status=status)
+        """The review queue: each gate, and for review gates the roles still needed."""
+        out = []
+        for gate in store.approvals(status=status):
+            roles = gate.get("roles")
+            open_roles = _open_roles(gate) if roles is not None else []
+            out.append({**gate, "waiting_for": open_roles if gate["status"] == "pending" else []})
+        return out
 
     @app.get("/api/agents")
     def agents() -> list[dict[str, object]]:
