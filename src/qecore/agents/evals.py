@@ -8,11 +8,18 @@ the same traceability and release gates as a web application.
 selects (``AIQ_LLM_PROVIDER``; the offline mock if unset) and writes no files.
 ``mode: committed`` reads ``reports/eval_results.json`` instead, which is fast but only as current
 as the last commit.
+
+``baseline: git:origin/main`` (or a path to an eval_results.json) compares every gated metric
+with the last release. A metric that got better is recorded as improved. A metric that got
+worse by more than ``drift_tolerance`` is a quality-regression defect, even when it is still
+above its bar: the bar says "good enough", the drift says "this change made it worse".
 """
 
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -97,6 +104,80 @@ def to_result(suites: dict[str, Any], rows: list[dict[str, Any]], model: str) ->
     )
 
 
+def load_baseline(spec: str, repo: Path) -> dict[str, Any] | None:
+    """The eval results to compare with, or None when that ref or file has none yet."""
+    if spec.startswith("git:"):
+        ref = spec[4:]
+        if not re.fullmatch(r"[\w./-]+", ref):
+            raise ValueError("ai_evals: baseline git ref must be a branch, tag or commit")
+        out = subprocess.run(
+            ["git", "show", f"{ref}:reports/eval_results.json"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            stdin=subprocess.DEVNULL,
+        )
+        return json.loads(out.stdout) if out.returncode == 0 else None
+    path = Path(spec)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def drift(
+    rows: list[dict[str, Any]], baseline: dict[str, Any], tolerance: float = 0.01
+) -> dict[str, list[dict[str, Any]]]:
+    """Compare gated metrics with the baseline. A min bar means higher is better, a max bar
+    means lower is better. The tolerance scales with the metric, so counts and rates both work."""
+    base = baseline.get("suites", {})
+    improved, regressed, steady = [], [], 0
+    for row in rows:
+        before = (base.get(row["suite"]) or {}).get("metrics", {}).get(row["metric"])
+        if before is None or row.get("value") is None:
+            continue
+        higher_is_better = "min" in row["bound"]
+        delta = (row["value"] - before) if higher_is_better else (before - row["value"])
+        item = {
+            "suite": row["suite"],
+            "metric": row["metric"],
+            "before": before,
+            "after": row["value"],
+            "bound": row["bound"],
+        }
+        if delta < -tolerance * max(1.0, abs(before)):
+            regressed.append(item)
+        elif delta > tolerance * max(1.0, abs(before)):
+            improved.append(item)
+        else:
+            steady += 1
+    return {"improved": improved, "regressed": regressed, "steady": steady}
+
+
+def add_drift(result: AgentResult, rows, baseline, label: str, tolerance: float) -> None:
+    if baseline is None:
+        result.output["drift"] = f"no baseline at {label} yet"
+        return
+    d = drift(rows, baseline, tolerance)
+    for r in d["regressed"]:
+        result.records.append(
+            Defect(
+                fingerprint=f"eval-drift-{r['suite']}-{r['metric']}",
+                title=f"{r['suite']}: {r['metric']} dropped from {r['before']} to {r['after']} "
+                f"vs {label}",
+                category="quality-regression",
+                requirement_id=f"EVAL-{r['suite']}",
+                evidence=f"bar {_bound(r['bound'])}; model before "
+                f"{baseline.get('run', {}).get('model')}",
+            )
+        )
+    result.metrics["eval_regressions"] = float(len(d["regressed"]))
+    result.metrics["eval_improvements"] = float(len(d["improved"]))
+    result.output["drift"] = {"against": label, **d}
+    result.summary += (
+        f"; vs {label}: {len(d['improved'])} better, {len(d['regressed'])} worse, "
+        f"{d['steady']} steady"
+    )
+
+
 @agent("ai_evals")
 def ai_evals_agent(ctx: AgentContext) -> AgentResult:
     from aiq.evals import runner  # this repository's engine; other companies plug in their own
@@ -106,9 +187,11 @@ def ai_evals_agent(ctx: AgentContext) -> AgentResult:
         path = runner.REPORTS / "eval_results.json"
         summary = json.loads(path.read_text(encoding="utf-8"))
         rows, _ = runner.gate(summary["suites"], runner._load("thresholds.yaml", runner.DATA))
-        return to_result(
+        result = to_result(
             summary["suites"], rows, summary["run"]["model"] + " (from reports/eval_results.json)"
         )
+        _compare(ctx, result, rows, runner)
+        return result
     if mode != "fresh":
         raise ValueError("ai_evals: mode must be fresh or committed")
 
@@ -122,4 +205,13 @@ def ai_evals_agent(ctx: AgentContext) -> AgentResult:
     )  # estimated with the engine's token counter; the provider's own count may differ
     if not results["judge_trusted"]:
         result.output["note"] = "judge below the trust bar: scenario_pass_rate reported, not gated"
+    _compare(ctx, result, results["gate"], runner)
     return result
+
+
+def _compare(ctx: AgentContext, result: AgentResult, rows, runner) -> None:
+    spec = ctx.params.get("baseline")
+    if spec:
+        repo = runner.REPORTS.parent
+        tolerance = float(ctx.params.get("drift_tolerance", 0.01))
+        add_drift(result, rows, load_baseline(spec, repo), spec.removeprefix("git:"), tolerance)

@@ -10,7 +10,7 @@ company's identity provider and passes who they are in headers. Configure it wit
     QE_AUTH_GROUPS_HEADER=X-Forwarded-Groups   (default; comma separated)
 
 The shared secret is what makes the headers trustworthy: without it, anyone who can reach the
-dashboard's port could send "X-Forwarded-Email: cfo@company.com". It is compared in constant time
+dashboard's port could send "X-Forwarded-Email: cfo@example.com". It is compared in constant time
 and never logged.
 
 Without QE_AUTH the dashboard serves 127.0.0.1 only, and decisions are recorded with the name the

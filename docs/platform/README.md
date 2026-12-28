@@ -10,6 +10,8 @@ in **packs**.
 - **Phase 1** connects the existing agents as native stages. They hand back **records**
   (requirements, test cases, results, defects) instead of console text. The platform builds a
   traceability matrix from those records, and the release gates read their coverage from it.
+- **Release shield and eval drift** run on every release: a security tripwire on the changed
+  code, and every AI metric compared with the last release (see below).
 - **Phase 2** connects the company's systems:
   - Jira: requirements come in, and defects are filed without duplicates;
   - GitHub: every pull request gets a commit status and one summary comment;
@@ -126,6 +128,52 @@ Each task records the process that runs it (`host:pid`).
 GO WITH REVIEW is the honest verdict until a stage measures every blocking gate. The healthcare
 pack's `open_security_findings_high` has no stage until the red team phase, and the CareFlow
 pipelines don't yet measure the PHI gates.
+
+## Release shield and eval drift
+
+Two checks run on every release. Both report to the same release gates as everything else.
+
+### Release shield (`release_shield`)
+
+This is a fast security tripwire. It reads only the lines the release adds (`git diff
+<base>...HEAD`) and flags the ones that commonly open a gap. It does not replace the security
+team's SAST, dependency scanning, DAST or penetration tests. It makes sure the obvious gaps are
+caught on every release, before anyone has to ask. It is read-only and sends no traffic to any
+running system.
+
+| Finds | Rules | Severity |
+|---|---|---|
+| Secrets in code | AWS keys, private keys, tokens, hard-coded passwords and API keys | high |
+| Injection | SQL built from strings, shell commands, `eval`/`exec`, unsafe deserialization | high |
+| Broken trust | TLS checks off, token signatures not checked | high |
+| CI supply chain | `pull_request_target`, untrusted event text in scripts, `write-all` tokens | high, medium |
+| Exposure | CORS open to every origin, raw HTML sinks, debug mode on | medium |
+| Sensitive data | the pack's PHI and PII patterns in changed code (low in test fixtures) | medium |
+| Weak crypto | MD5 or SHA-1 (fine for fingerprints, never for passwords) | low |
+
+- Each finding has a CWE, a file and line, and a masked snippet. High and medium findings become
+  security defects.
+- `open_security_findings_high` blocks the release; `security_findings_medium` asks for review.
+- The shield also lists the areas a security reviewer should look at even when no rule fires:
+  changed auth and permission code, new dependencies, CI and deployment files, schema
+  migrations, and every new route.
+- A line can carry `qe-shield: ignore <RULE> <reason>`. The finding is then kept on record as
+  suppressed, with its reason. It never disappears silently.
+
+### Eval drift (`ai_evals` with `baseline`)
+
+The eval bars in `data/thresholds.yaml` say "good enough". Drift says "this change made it
+worse". With `baseline: git:origin/main`, every gated AI metric is compared with the last
+release's committed results:
+
+- A metric that got better is recorded as improved.
+- A metric that got worse by more than `drift_tolerance` (default 1%) becomes a
+  quality-regression defect, even when it is still above its bar. `eval_regressions` asks for
+  review; a metric that falls below its bar still blocks, as before.
+- The direction comes from the bar: a `min` bar means higher is better, a `max` bar means lower
+  is better.
+
+Both run in `ci-release` (on every pull request) and `ai-quality-release`.
 
 ## Integrations
 

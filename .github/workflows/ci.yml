@@ -78,6 +78,8 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0       # the shield and eval drift compare with origin/main
 
       - uses: actions/setup-python@v5
         with:

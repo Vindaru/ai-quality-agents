@@ -61,7 +61,7 @@ def agent(name: str) -> Callable[[Agent], Agent]:
 
 
 def get_agent(name: str) -> Agent:
-    from qecore.agents import builtin, careflow, evals, jira  # noqa: F401 - register the agents
+    from qecore.agents import builtin, careflow, evals, jira, shield  # noqa: F401 - register the agents
 
     if name not in REGISTRY:
         raise ValueError(f"unknown agent {name!r}; registered: {', '.join(sorted(REGISTRY))}")

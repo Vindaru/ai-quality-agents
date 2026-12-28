@@ -21,5 +21,8 @@ release_gates:
   requirements_without_tests: {max: 0, blocks: true}
   p1_tests_failing: {max: 0, blocks: true}   # a P1 case that did not run counts: it is unproven
   product_defects: {max: 0, blocks: true}
+  # Reported for a person to look at, without blocking on their own.
+  eval_regressions: {max: 0, blocks: false}       # an AI metric got worse than the last release
+  security_findings_medium: {max: 0, blocks: false}
 
 compliance: {}

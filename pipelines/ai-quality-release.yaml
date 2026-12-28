@@ -1,7 +1,7 @@
 # Release pipeline for this repository's AI quality engine. Runs anywhere Python runs.
 # Paths are relative to this file.
 name: ai-quality-release
-description: Unit tests and a fresh AI eval run, traced to the quality bars, then sign-off.
+description: Unit tests, a security tripwire on the change, fresh evals with drift, then sign-off.
 pack: healthcare
 
 stages:
@@ -15,11 +15,16 @@ stages:
         unit_tests_passed: '(\d+) passed'
     retries: 1
 
+  - name: release-shield
+    agent: release_shield
+    params: {base: origin/main}  # the lines this release adds, checked for security gaps
+
   - name: ai-evals
     agent: ai_evals
     # A fresh run with the model AIQ_LLM_PROVIDER selects (the offline mock if unset).
     # Each suite becomes a requirement and each threshold a test case with a result.
-    params: {mode: fresh}
+    # Compared with main's committed results: any metric that got worse is reported.
+    params: {mode: fresh, baseline: "git:origin/main"}
 
   - name: release-readiness
     agent: release_readiness

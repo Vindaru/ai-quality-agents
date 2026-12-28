@@ -20,7 +20,7 @@ from qecore.orchestrator import Orchestrator
 from qecore.store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
-SECRET = "s3cret-proxy-value-123"
+SECRET = "s3cret-proxy-value-123"  # qe-shield: ignore SECRET-ASSIGN test-only proxy secret
 
 
 @pytest.fixture
