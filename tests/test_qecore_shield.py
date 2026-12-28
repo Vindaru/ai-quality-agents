@@ -30,6 +30,9 @@ def diff_of(files: dict[str, str]) -> str:
     return "\n".join(out) + "\n"
 
 
+PLANTED_KEY = 'API_KEY = "Zx81kQ2mVb77LpTe"'  # qe-shield: ignore SECRET-ASSIGN planted fixture
+
+
 def run_scan(files: dict[str, str]):
     return scan(diff_of(files), list(files), PACK.sensitive_patterns, GUARD.mask)
 
@@ -42,7 +45,7 @@ def test_each_common_gap_is_caught_with_its_cwe_and_location():
             "data = pickle.loads(blob)\nDEBUG = True",
             "web/src/api.ts": "app.use(cors({ origin: '*' }))\nel.innerHTML = reply\n"
             "const r = await db.query(`SELECT * FROM claims WHERE id = ${id}`)",
-            "config/settings.py": 'API_KEY = "Zx81kQ2mVb77LpTe"',
+            "config/settings.py": PLANTED_KEY,
             ".github/workflows/deploy.yml": "on: pull_request_target\npermissions: write-all\n"
             "run: echo ${{ github.event.pull_request.title }}",
         }

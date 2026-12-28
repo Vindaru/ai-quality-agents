@@ -7,7 +7,9 @@ pack: healthcare
 stages:
   - name: release-shield  # what this change adds that could open a security gap
     agent: release_shield
-    params: {base: origin/main}
+    # The shield's own rules match themselves, so that one file is left out (and listed as
+    # excluded in the output).
+    params: {base: origin/main, exclude: [src/qecore/agents/shield.py]}
 
   - name: ai-evals
     agent: ai_evals

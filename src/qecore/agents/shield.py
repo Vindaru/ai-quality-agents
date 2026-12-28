@@ -219,7 +219,10 @@ REVIEW_FILES = {
 ROUTE = re.compile(
     r"""\b(?:app|router)\.(?:get|post|put|patch|delete)\(\s*["'`]([^"'`]+)|@(?:app|router)\.(?:get|post|put|patch|delete)\(\s*["']([^"']+)"""
 )
-IGNORE = re.compile(r"qe-shield:\s*ignore\s+([A-Z-]+)\s+(.+)")
+IGNORE = re.compile(r"qe-shield:\s*ignore\s+([A-Z-]+)\s+([^\"'`]+)")
+
+
+DEFAULT_EXCLUDE = ("*.lock", "package-lock.json", "*.min.js")
 
 
 def _match(path: str, globs: tuple[str, ...]) -> bool:
@@ -267,7 +270,8 @@ def scan(
         for rule in hits:
             sev = (
                 "low"
-                if is_test and rule.severity == "high" and not rule.id.startswith(("SECRET", "CI"))
+                # In tests a risky call is a fixture, not exposure. Secrets and CI stay as they are.
+                if is_test and not rule.id.startswith(("SECRET", "CI"))
                 else rule.severity
             )
             item = {
@@ -320,12 +324,10 @@ def release_shield_agent(ctx: AgentContext) -> AgentResult:
     base = ctx.params.get("base", "origin/main")
     if not re.fullmatch(r"[\w./-]+", base):
         raise ValueError("release_shield: base must be a branch, tag or commit")
-    exclude = tuple(ctx.params.get("exclude", ["*.lock", "package-lock.json", "*.min.js"]))
-    changed = [
-        f
-        for f in _git(repo, "diff", "--name-only", f"{base}...HEAD").splitlines()
-        if f and not _match(f, exclude)
-    ]
+    exclude = (*DEFAULT_EXCLUDE, *ctx.params.get("exclude", []))
+    every = [f for f in _git(repo, "diff", "--name-only", f"{base}...HEAD").splitlines() if f]
+    changed = [f for f in every if not _match(f, exclude)]
+    excluded = [f for f in every if f not in changed]  # listed in the output, never hidden
     diff = (
         _git(repo, "diff", "--unified=0", "--no-color", f"{base}...HEAD", "--", *changed)
         if changed
@@ -353,6 +355,8 @@ def release_shield_agent(ctx: AgentContext) -> AgentResult:
         f"{len(changed)} changed files vs {base}",
         f"{counts['high']} high, {counts['medium']} medium, {counts['low']} low",
     ]
+    if excluded:
+        parts.append(f"{len(excluded)} excluded by the pipeline")
     if result["suppressed"]:
         parts.append(f"{len(result['suppressed'])} suppressed with a reason")
     if result["review"]:
@@ -360,7 +364,7 @@ def release_shield_agent(ctx: AgentContext) -> AgentResult:
     return AgentResult(
         passed=True,  # the release gate decides; the stage fails only if git does
         summary="; ".join(parts),
-        output={"base": base, **result},
+        output={"base": base, "excluded": excluded, **result},
         metrics={
             "open_security_findings_high": float(counts["high"]),
             "security_findings_medium": float(counts["medium"]),
