@@ -315,6 +315,29 @@ class Store:
         rows = self._all(sql + " ORDER BY rowid", tuple(args))
         return [{**r["data"], "_stage": r["stage"], "_kind": r["kind"]} for r in rows]
 
+    def history(
+        self, pipeline: str, kind: str, before: float, runs: int = 20
+    ) -> list[dict[str, Any]]:
+        """Records of one kind from the last finished runs of a pipeline, newest run first.
+        Each carries ``_run``, ``_started`` and ``_verdict``."""
+        prior = self._all(
+            "SELECT id, started_at, verdict FROM runs WHERE pipeline = ? AND started_at < ?"
+            " AND status IN ('passed', 'failed', 'rejected') ORDER BY started_at DESC LIMIT ?",
+            (pipeline, before, runs),
+        )
+        return [
+            {**rec, "_run": r["id"], "_started": r["started_at"], "_verdict": r["verdict"]}
+            for r in prior
+            for rec in self.records(r["id"], kind)
+        ]
+
+    def recent_runs(self, pipeline: str, before: float, runs: int = 20) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM runs WHERE pipeline = ? AND started_at < ?"
+            " AND status IN ('passed', 'failed', 'rejected') ORDER BY started_at DESC LIMIT ?",
+            (pipeline, before, runs),
+        )
+
     def record_counts(self, run_id: str) -> dict[str, dict[str, int]]:
         out: dict[str, dict[str, int]] = {}
         for r in self._all(

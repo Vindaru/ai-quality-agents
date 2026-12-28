@@ -31,6 +31,8 @@
   .run-item .top { display: flex; justify-content: space-between; gap: 8px; }
   .muted { color: var(--muted); }
   .small { font-size: 12px; }
+  .risk-score { font-size: 28px; font-weight: 600; }
+  h2.section { margin-top: 20px; }
   .chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
   .s-passed, .s-approved, .v-GO { color: var(--ok); background: var(--ok-bg); }
   .s-failed, .s-rejected, .v-NO-GO { color: var(--bad); background: var(--bad-bg); }
@@ -198,10 +200,32 @@ function renderDetail(d) {
   }
 
   const release = d.tasks.filter(t => t.agent === "release_readiness" && t.output && t.output.gates).pop();
-  const gates = release ? h("div", {}, h("h2", {}, "Release gates"), h("table", {},
+  const gates = release ? h("div", {}, h("h2", { class: "section" }, "Release gates"), h("table", {},
     h("thead", {}, h("tr", {}, ["Gate", "Value", "Max", "Blocks", "Result"].map(t => h("th", {}, t)))),
     h("tbody", {}, release.output.gates.map(g => h("tr", {}, h("td", {}, g.gate), h("td", { class: "num" }, g.value ?? "–"), h("td", { class: "num" }, g.max),
       h("td", {}, g.blocks ? "yes" : "no"), h("td", {}, chip(g.state === "pass" ? "passed" : g.state === "fail" ? "failed" : "pending", g.state))))))) : null;
+
+  const riskTask = d.tasks.filter(t => t.output && t.output.risk).pop();
+  const risk = riskTask ? (() => {
+    const k = riskTask.output.risk, tone = { low: "passed", medium: "pending", high: "failed", critical: "failed" }[k.level];
+    return h("div", {}, h("h2", { class: "section" }, "Release risk"),
+      h("div", { class: "row" }, h("span", { class: "risk-score" }, String(k.score)), h("span", { class: "muted" }, "/ 100"), chip(tone, k.level),
+        h("span", { class: "small muted" }, `confidence ${Math.round(k.confidence * 100)}%` + (k.not_measured.length ? ` · not measured: ${k.not_measured.join(", ")}` : ""))),
+      h("table", {}, h("thead", {}, h("tr", {}, ["Factor", "Points", "Why"].map(t => h("th", {}, t)))),
+        h("tbody", {}, k.factors.map(f => h("tr", {}, h("td", { class: "nowrap" }, f.factor.replaceAll("_", " ")),
+          h("td", { class: "num" }, f.points), h("td", { class: "small" }, f.why))))));
+  })() : null;
+
+  const rcaTask = d.tasks.filter(t => t.output && t.output.root_causes).pop();
+  const VERDICT = { new: "failed", recurring: "pending", flaky: "pending", environment: "queued", "no history": "queued" };
+  const causes = rcaTask && rcaTask.output.root_causes.length ? h("div", {}, h("h2", { class: "section" }, "Root causes"),
+    h("table", {}, h("thead", {}, h("tr", {}, ["Cause", "Kind", "Tests", "Evidence", "Next step"].map(t => h("th", {}, t)))),
+      h("tbody", {}, rcaTask.output.root_causes.map(c => h("tr", {},
+        h("td", { class: "small" }, h("div", { class: "nowrap" }, c.id), h("div", { class: "muted" }, c.signature)),
+        h("td", {}, chip(VERDICT[c.verdict] || "queued", c.verdict)),
+        h("td", { class: "small nowrap" }, c.tests.map(t => h("div", {}, t))),
+        h("td", { class: "small" }, [...c.evidence, ...c.suspects.map(x => `suspect ${x.file}: ${x.why}`)].map(e => h("div", {}, e))),
+        h("td", { class: "small" }, c.next_step)))))) : null;
 
   const events = fold("events", `Audit trail (${d.events.length} events)`,
     h("table", {}, h("tbody", {}, d.events.map(e => h("tr", {}, h("td", { class: "small muted" }, when(e.ts)), h("td", { class: "small" }, e.kind),
@@ -221,7 +245,7 @@ function renderDetail(d) {
       : r.summary ? h("p", {}, r.summary) : null,
     gate,
     h("table", {}, h("thead", {}, h("tr", {}, ["Stage", "Status", "Time", "Result"].map(t => h("th", {}, t)))), h("tbody", {}, rows)),
-    gates, traceTable(d.traceability), h("div", { style: "margin-top:12px" }, events), compliance,
+    risk, causes, gates, traceTable(d.traceability), h("div", { style: "margin-top:12px" }, events), compliance,
     stale ? h("div", { style: "margin-top:12px" }, h("button", { class: "secondary", onclick: async () => { await api(`/api/runs/${r.id}/resume`, { method: "POST" }); refresh(); } }, "Resume (after a restart)")) : null,
   ].filter(Boolean));
 }

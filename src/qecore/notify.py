@@ -55,6 +55,18 @@ def run_summary(store: Store, run_id: str) -> dict[str, Any]:
         "pending": next((a for a in approvals if a["status"] == "pending"), None),
         "trace": traceability.build(lambda kind: store.records(run_id, kind)),
         "url": f"{dashboard}/#run={run_id}" if dashboard else "",
+        "risk": next(
+            (t["output"]["risk"] for t in reversed(tasks) if (t.get("output") or {}).get("risk")),
+            None,
+        ),
+        "root_causes": next(
+            (
+                t["output"]["root_causes"]
+                for t in reversed(tasks)
+                if "root_causes" in (t.get("output") or {})
+            ),
+            [],
+        ),
     }
 
 
@@ -92,6 +104,23 @@ def markdown(s: dict[str, Any]) -> str:
         f"| {x['stage']} | {x['status']} | {(x['summary'] or '').replace('|', '/')[:160]} |"
         for x in s["stages"]
     ]
+    if s.get("risk"):
+        k = s["risk"]
+        lines += [
+            "",
+            f"**Release risk {k['score']}/100 ({k['level']})**, confidence {k['confidence']:.0%}",
+        ]
+        lines += [
+            f"- {f['factor'].replace('_', ' ')} (+{f['points']}): {f['why']}"
+            for f in k["factors"][:4]
+            if f["points"] > 0
+        ]
+    if s.get("root_causes"):
+        lines += ["", "| Root cause | Kind | Tests | Next step |", "|---|---|---|---|"]
+        lines += [
+            f"| {c['id']} | {c['verdict']} | {len(c['tests'])} | {c['next_step']} |"
+            for c in s["root_causes"][:5]
+        ]
     if s["gates"]:
         lines += ["", "| Release gate | Value | Max | Result |", "|---|---|---|---|"]
         lines += [

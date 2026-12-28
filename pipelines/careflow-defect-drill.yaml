@@ -31,6 +31,13 @@ stages:
     agent: jira_defects
     params: {project: CARE, mode: file, link_prefix: {REQ: CARE}}
 
+  - name: root-cause  # groups failures, compares with earlier runs, points at the change
+    agent: root_cause
+    params: {base: origin/main}
+
+  - name: release-risk  # one score, 0-100, with the reason for every point
+    agent: release_risk
+
   - name: release-readiness
     agent: release_readiness
     approval:

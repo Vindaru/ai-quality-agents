@@ -254,6 +254,12 @@ class Orchestrator:
                 records=lambda kind, s=stage.name: [
                     r for r in self.store.records(run_id, kind) if r["_stage"] != s
                 ],
+                history=lambda kind: self.store.history(
+                    pipeline.name, kind, run["started_at"], int(stage.params.get("history", 20))
+                ),
+                past_runs=lambda: self.store.recent_runs(
+                    pipeline.name, run["started_at"], int(stage.params.get("history", 20))
+                ),
             )
             error = ""
             with tracer.span(

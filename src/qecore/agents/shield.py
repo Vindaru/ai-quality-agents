@@ -364,7 +364,13 @@ def release_shield_agent(ctx: AgentContext) -> AgentResult:
     return AgentResult(
         passed=True,  # the release gate decides; the stage fails only if git does
         summary="; ".join(parts),
-        output={"base": base, "excluded": excluded, **result},
+        output={
+            "base": base,
+            "excluded": excluded,
+            "changed_files": changed,
+            "changed_lines": sum(1 for _ in added_lines(diff)),
+            **result,
+        },
         metrics={
             "open_security_findings_high": float(counts["high"]),
             "security_findings_medium": float(counts["medium"]),

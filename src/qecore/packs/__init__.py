@@ -31,6 +31,7 @@ class Pack:
     sensitive_patterns: dict[str, re.Pattern[str]] = field(default_factory=dict)
     release_gates: dict[str, Gate] = field(default_factory=dict)
     compliance: dict[str, dict[str, str]] = field(default_factory=dict)
+    risk_weights: dict[str, float] = field(default_factory=dict)  # see qecore.agents.risk
     lineage: list[str] = field(default_factory=list)  # this pack, then the packs it extends
 
 
@@ -53,6 +54,7 @@ def load_pack(name: str, _seen: tuple[str, ...] = ()) -> Pack:
         for k, v in (raw.get("release_gates") or {}).items()
     }
     compliance = dict(raw.get("compliance") or {})
+    weights = {k: float(v) for k, v in (raw.get("risk_weights") or {}).items()}
     if parent:
         for key, gate in parent.release_gates.items():
             if key in gates and (
@@ -65,11 +67,13 @@ def load_pack(name: str, _seen: tuple[str, ...] = ()) -> Pack:
             **{k: v for k, v in parent.sensitive_patterns.items() if k not in patterns},
         }
         compliance = {**parent.compliance, **compliance}
+        weights = {**parent.risk_weights, **weights}
     return Pack(
         name=raw.get("name", name),
         description=raw.get("description", ""),
         sensitive_patterns=patterns,
         release_gates=gates,
         compliance=compliance,
+        risk_weights=weights,
         lineage=[name, *(parent.lineage if parent else [])],
     )

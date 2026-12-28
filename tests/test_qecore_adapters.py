@@ -174,7 +174,7 @@ def test_playwright_results_merge_across_projects_and_mask_messages(tmp_path):
     result = careflow_agent(ctx(tmp_path, step="run"))
     [only] = result.records  # the setup test is counted but not traced
     assert only.status == "failed" and only.project == "chromium, mobile"
-    assert only.requirement_id == "REQ-7" and only.message == "Expected member [MEMBER_ID]"
+    assert only.requirement_id == "REQ-7" and only.message == "Expected member [MEMBER_ID] · more"
     assert result.metrics["tests_passed"] == 2 and result.metrics["tests_failed"] == 1
 
 

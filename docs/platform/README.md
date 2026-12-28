@@ -12,6 +12,8 @@ in **packs**.
   traceability matrix from those records, and the release gates read their coverage from it.
 - **Release shield and eval drift** run on every release: a security tripwire on the changed
   code, and every AI metric compared with the last release (see below).
+- **Phase 3** explains failures and weighs the release: root causes across runs, and a risk score
+  with the reason for every point (see below).
 - **Phase 2** connects the company's systems:
   - Jira: requirements come in, and defects are filed without duplicates;
   - GitHub: every pull request gets a commit status and one summary comment;
@@ -175,6 +177,65 @@ release's committed results:
 
 Both run in `ci-release` (on every pull request) and `ai-quality-release`.
 
+## Root cause and release risk
+
+### Root cause (`root_cause`)
+
+It turns a pile of failing tests into a few causes, each with its evidence and a next step:
+
+1. **Group.** Failures with the same error share a cause. Before comparing, it takes out ids,
+   numbers, paths, call logs and stack frames. It also merges near-identical errors
+   (token overlap of 75% or more). "Expected approved, received denied" and "expected approved,
+   received pending" stay two causes.
+2. **Look back.** Each test's results in earlier runs of the same pipeline (20 by default,
+   `history: N`) decide what kind of failure it is:
+
+   | Kind | Means | Next step |
+   |---|---|---|
+   | new | it passed in the previous run | this change is the first suspect: fix or revert |
+   | recurring | it already failed before | known since run X (and its Jira key); not this change |
+   | flaky | it passed and failed back and forth | fix the wait or data; quarantine needs a person's OK |
+   | environment | the error is about infrastructure | fix the environment and rerun |
+
+3. **Point at the change.** For a new failure, it ranks the changed files by what they share with
+   the failing tests: the requirement, the words of the test title (stemmed, so "approves" finds
+   `approve.ts`), and the files named in the error. It takes the changed files from the release
+   shield, or from `git diff` with `base:`.
+
+Nothing here is a black box: every verdict lists the evidence that led to it.
+
+### Release risk (`release_risk`)
+
+The gates answer "may this ship?". Risk answers "how careful should we be?", because two
+releases that pass every gate can still differ a lot. The score runs from 0 to 100. It is a
+weighted average of these factors, each from 0 to 1 and each with a sentence that says where it
+came from:
+
+| Factor | From |
+|---|---|
+| failing tests | the run's results; any failing P1 counts in full |
+| new regressions | failures that started with this change (root cause) |
+| security | high and medium release shield findings |
+| sensitive areas | auth, dependencies, CI, schema and route changes (release shield) |
+| coverage gaps | requirements without tests |
+| AI quality | missed eval bars and metrics worse than the last release |
+| change size | lines added |
+| flakiness | flaky tests |
+| track record | how many of this pipeline's recent runs failed |
+| unmeasured gates | blocking gates nobody measured |
+
+- The levels are low (under 25), medium (under 50), high (under 75) and critical.
+- `release_risk_score` above 60 asks for review.
+- The pack sets the weights. Healthcare weighs security and sensitive areas more.
+- A pipeline can change the weights with `weights:`.
+- **Confidence** is the share of the total weight that the run could measure. A low score with
+  low confidence means "we don't know", not "safe".
+- The dashboard and the PR comment show the score and the factors behind it.
+
+The model is deliberately a transparent weighted sum, so anyone can check it. Once the platform
+has release outcomes (incidents and escaped defects per release), the same factors can train a
+calibrated model. The factor table stays the explanation.
+
 ## Integrations
 
 ### Jira
@@ -263,7 +324,7 @@ QE_AUTH=proxy QE_AUTH_PROXY_SECRET=... python -m qecore dashboard
 | 0. Foundation | Model, store, orchestrator, packs, tracing, dashboard | done |
 | 1. Wire the agents | The CareFlow and eval agents as native stages, records, traceability, review of the test design, conditional gates | done |
 | 2. Adapters | Jira (requirements in, defects out, without duplicates), GitHub (status and PR comment, CI job), single sign-on with approvers | done |
-| 3. Analysis | Root-cause clustering across runs, a release risk score | |
+| 3. Analysis | Root causes across runs (new, recurring, flaky, environment, with suspect files), an explained release risk score | done |
 | 4. Red team | AI red team plus AppSec, under written rules of engagement: in scope only, not production, a kill switch, an audit log | |
 | 5. Second product | ClaimStream through the same core | |
 | 6. Monitor | Scheduled runs, trends, alerts | |

@@ -34,6 +34,11 @@ class AgentContext:
     log: Callable[[str], None] = lambda message: None
     # Records earlier stages of this run produced, by kind: requirement, test_case, ...
     records: Callable[[str], list[dict[str, Any]]] = lambda kind: []
+    # The same kind of records from earlier finished runs of this pipeline, newest first, each
+    # with _run, _started and _verdict. Root cause and risk read the past from here.
+    history: Callable[[str], list[dict[str, Any]]] = lambda kind: []
+    # Earlier finished runs of this pipeline, newest first.
+    past_runs: Callable[[], list[dict[str, Any]]] = lambda: []
 
 
 @dataclass
@@ -61,7 +66,7 @@ def agent(name: str) -> Callable[[Agent], Agent]:
 
 
 def get_agent(name: str) -> Agent:
-    from qecore.agents import builtin, careflow, evals, jira, shield  # noqa: F401 - register the agents
+    from qecore.agents import builtin, careflow, evals, jira, rca, risk, shield  # noqa: F401 - register the agents
 
     if name not in REGISTRY:
         raise ValueError(f"unknown agent {name!r}; registered: {', '.join(sorted(REGISTRY))}")

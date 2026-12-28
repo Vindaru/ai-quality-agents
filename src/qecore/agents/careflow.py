@@ -163,7 +163,12 @@ def read_run(root: Path, guard_mask) -> AgentResult:
             if not match:
                 continue  # setup and contract tests: counted, not traced to a case
             error = (last.get("error") or {}).get("message", "")
-            first = re.sub(r"\x1b\[[0-9;]*m", "", error).strip().splitlines()[:1]
+            plain = re.sub(r"\x1b\[[0-9;]*m", "", error).split("Call log:")[0]
+            # The first line is generic ("expect(locator).toHaveText(expected) failed"); the
+            # locator, expected and received values on the next lines say what actually broke.
+            first = [" · ".join(x.strip() for x in plain.splitlines() if x.strip())][
+                : 1 if plain.strip() else 0
+            ]
             results.append(
                 TestResult(
                     test_id=match[1],
