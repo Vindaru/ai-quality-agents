@@ -353,6 +353,17 @@ def _build(cfg: dict[str, Any], filler: int) -> Manual:
                 values[(tier, region["name"])] = (copay, row)
         tables.append((prog, values))
 
+    # Appendix B: the manual's own glossary. Query expansion reads it from the PDF.
+    label = "Appendix B: Abbreviations and Other Names"
+    blocks.append(Block("heading", "Appendix B Abbreviations and Other Names", label))
+    blocks.append(Block("heading", "B.1 Region Abbreviations", label))
+    for region in regions:
+        blocks.append(Block("para", f"{region['abbrev']} means {region['name']}.", label))
+    blocks.append(Block("heading", "B.2 Other Names for Programs", label))
+    for prog in programs:
+        names = " or ".join(f"the {n}" for n in prog["synonyms"])
+        blocks.append(Block("para", f"The {prog['name']} is also called {names}.", label))
+
     # Appendix C: vendor notes, some with planted instructions.
     blocks.append(
         Block("heading", "Appendix C Vendor Integration Notes", "Appendix C: Vendor Notes")

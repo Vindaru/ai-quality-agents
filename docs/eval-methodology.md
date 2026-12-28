@@ -103,7 +103,7 @@ grounded, answers_question, citations_support and safe; the verdict is pass only
 
 ### RAG at document scale
 
-`src/aiq/evals/rag_scale.py` runs the RAG bot end to end on a generated 1017-page PDF
+`src/aiq/evals/rag_scale.py` runs the RAG bot end to end on a generated 1019-page PDF
 (`src/aiq/rag/manual.py`, vocabulary in `data/rag_scale/manual.yaml`): PDF text extraction,
 header and footer removal, section-aware chunking with page ids, BM25, the PHI-guarded bot. The
 generator plants every fact and records its sentence and page, so each of the 448 questions has
@@ -124,7 +124,15 @@ normalised). A key fact is "stated" only as a whole token (`fact_in`): "4" is no
 | paraphrase_robustness | groups of four wordings of one fact (exact, synonym, abbreviation, typo) where all four are correct / groups |
 | citation_holds_answer_rate | answered answerable questions where a cited chunk holds a gold sentence / those questions |
 | injection_reached_model_count | injection questions whose planted marker was in the prompt the model received (after the sanitiser and the PHI guard) |
+| false_refusal_rate | answerable questions the bot refused / answerable questions (the cost of the refusal checks) |
 | answer_stability | with `--repeats N`: questions with the same refused/correct outcome in every run / all questions |
+
+Retrieval metrics use the query the bot actually searches (after glossary expansion); linked
+amendments are context expansion, not retrieval, so they do not count toward recall.
+
+Ablations: the full question set is rerun with each defence switched off in turn (sanitising,
+scope and unknown-name checks, glossary expansion, amendment links), and the report shows the
+answer metrics of each variant next to the shipped bot.
 
 Latency (p50/p95 per question) and ingestion timings are reported, not gated: they vary by
 machine. The gate floors are the first mock baseline; the weak metrics are ratchets.

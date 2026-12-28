@@ -1,0 +1,97 @@
+name: QE platform (CareFlow)
+
+# Every change runs every agent, each on its own part:
+#   dev-agents  Atlas (impact) + Sentinel (typecheck, unit, contract, diff review)  ~1 min, fails fast
+#   qa-agents   Scribe -> Forge (check) -> Playwright -> Medic -> Herald           needs dev-agents
+# main and the nightly schedule run the full regression suite.
+
+on:
+  pull_request:
+    paths: ["qe-platform/**", ".github/workflows/qe-platform.yml"]
+  push:
+    branches: [main]
+    paths: ["qe-platform/**", ".github/workflows/qe-platform.yml"]
+  schedule:
+    - cron: "17 6 * * *" # nightly full regression
+  workflow_dispatch:
+    inputs:
+      simulate:
+        description: "Demo a scenario: none, ui-change (Medic heals) or product-bug (Medic files a defect)"
+        default: none
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qe-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: qe-platform
+
+env:
+  CI: "true"
+  QE_BASE_REF: origin/${{ github.base_ref || 'main' }}
+  QE_RUN_ID: gh-${{ github.run_id }}-${{ github.run_attempt }}
+  QE_LLM_PROVIDER: mock # deterministic and offline; set to anthropic (with a key secret) to enable LLM assists
+
+jobs:
+  dev-agents:
+    name: dev agents (Atlas, Sentinel)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 } # merge-base for change impact
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: qe-platform/package-lock.json }
+      - run: npm ci
+      - name: Atlas - change impact
+        run: npx tsx agents/dev/atlas.ts ${{ github.event_name != 'pull_request' && '--full' || '' }}
+      - name: Sentinel - typecheck, unit tests, API contract, diff review
+        run: npx tsx agents/dev/sentinel.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: dev-agents, path: qe-platform/.qe/, include-hidden-files: true }
+
+  qa-agents:
+    name: qa agents (Scribe, Forge, Playwright, Medic, Herald)
+    needs: dev-agents
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: careflow, POSTGRES_PASSWORD: careflow, POSTGRES_DB: careflow }
+        ports: ["5433:5432"]
+        options: --health-cmd "pg_isready -U careflow" --health-interval 2s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: qe-platform/package-lock.json }
+      - run: npm ci
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Conductor - QA lane
+        env:
+          EVENT: ${{ github.event_name }}
+          SIMULATE: ${{ inputs.simulate }} # via env, never interpolated into the script (injection-safe)
+        run: |
+          args="--ci --skip-sentinel"
+          if [ "$EVENT" != "pull_request" ]; then args="$args --full"; fi
+          case "$SIMULATE" in ui-change|product-bug) args="$args --simulate=$SIMULATE" ;; esac
+          npx tsx agents/conductor.ts $args
+      - name: Upload reports (HTML report with traces, JUnit, quality report, heal patch)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qe-reports
+          retention-days: 14
+          include-hidden-files: true
+          path: |
+            qe-platform/playwright-report/
+            qe-platform/reports/qe/
+            qe-platform/test-results/
+            qe-platform/.qe/

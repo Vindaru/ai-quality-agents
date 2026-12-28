@@ -1,0 +1,13 @@
+diff --git a/qa/src/locators.ts b/qa/src/locators.ts
+index 9e75dec..b4d24c3 100644
+--- a/qa/src/locators.ts
++++ b/qa/src/locators.ts
+@@ -39,7 +39,7 @@ export const L = {
+     routine: { role: "radio", name: "Routine" },
+     urgent: { role: "radio", name: "Urgent" },
+     note: { label: "Clinical note" },
+-    submit: { role: "button", name: "Submit request" },
++    submit: { role: "button", name: "Send request" },
+     fieldError: { role: "alert" },
+   },
+   detail: {

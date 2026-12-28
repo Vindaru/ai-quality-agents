@@ -1,0 +1,145 @@
+openapi: 3.1.0
+info:
+  title: CareFlow API
+  version: 0.1.0
+  description: >
+    Prior-authorization care requests. All data is synthetic. Every operation
+    needs an OAuth 2.0 access token (authorization code flow with PKCE) or the
+    SPA's session cookie. Errors are RFC 9457 problem details.
+servers:
+  - url: http://localhost:3000
+components:
+  securitySchemes:
+    oauth:
+      type: oauth2
+      flows:
+        authorizationCode:
+          authorizationUrl: /idp/authorize
+          tokenUrl: /idp/token
+          refreshUrl: /idp/token
+          scopes:
+            requests:read: Read care requests you can see
+            requests:write: Submit care requests (members)
+            requests:review: Decide care requests and read audit logs (reviewers)
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status, detail]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        traceId: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties: { field: { type: string }, message: { type: string } }
+    NewCareRequest:
+      type: object
+      required: [procedureCode, estimatedCost]
+      properties:
+        procedureCode: { type: string, enum: [MRI-LUMBAR, CT-HEAD, PT-KNEE, SLEEP-STUDY] }
+        estimatedCost: { type: integer, minimum: 1, maximum: 100000 }
+        urgency: { type: string, enum: [routine, urgent], default: routine }
+        clinicalNote: { type: string, maxLength: 2000, description: "At least 20 characters when urgency is urgent." }
+    CareRequest:
+      type: object
+      additionalProperties: false
+      required: [id, number, member, procedureCode, procedureName, estimatedCost, urgency, clinicalNote, status, decisionReason, decidedBy, createdAt, decidedAt]
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: string, pattern: "^CR-\\d{6}$" }
+        member: { type: object, properties: { id: { type: string }, displayName: { type: string } } }
+        procedureCode: { type: string }
+        procedureName: { type: string }
+        estimatedCost: { type: integer }
+        urgency: { type: string, enum: [routine, urgent] }
+        clinicalNote: { type: string }
+        status: { type: string, enum: [submitted, approved, denied] }
+        decisionReason: { type: [string, "null"] }
+        decidedBy: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        decidedAt: { type: [string, "null"], format: date-time }
+  responses:
+    Unauthorized: { description: No or invalid token, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+    Forbidden: { description: Missing scope or wrong role, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+    NotFound: { description: Not found or not visible to the caller, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+    BadRequest: { description: Validation failed, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+security:
+  - oauth: [requests:read]
+paths:
+  /api/health:
+    get:
+      operationId: health
+      security: []
+      responses: { "200": { description: Database reachable } }
+  /api/procedures:
+    get:
+      operationId: listProcedures
+      responses: { "200": { description: Procedure catalogue }, "401": { $ref: "#/components/responses/Unauthorized" } }
+  /api/requests:
+    get:
+      operationId: listRequests
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: status, in: query, schema: { type: string, enum: [submitted, approved, denied] } }
+      responses:
+        "200": { description: Requests visible to the caller (members see their own) }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      operationId: createRequest
+      security: [{ oauth: [requests:write] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/NewCareRequest" } } } }
+      responses:
+        "201": { description: Created; Location header points at the new request, content: { application/json: { schema: { $ref: "#/components/schemas/CareRequest" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { description: Body over 32 KB }
+  /api/requests/{id}:
+    get:
+      operationId: getRequest
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: The request, content: { application/json: { schema: { $ref: "#/components/schemas/CareRequest" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/requests/{id}/decision:
+    post:
+      operationId: decideRequest
+      security: [{ oauth: [requests:review] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [approve, deny] }
+                reason: { type: string, description: "At least 10 characters to deny." }
+      responses:
+        "200": { description: Decided }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: Already decided }
+  /api/requests/{id}/audit:
+    get:
+      operationId: getAudit
+      security: [{ oauth: [requests:review] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { "200": { description: Audit trail }, "403": { $ref: "#/components/responses/Forbidden" }, "404": { $ref: "#/components/responses/NotFound" } }
+  /api/requests/{id}/summary:
+    get:
+      operationId: streamSummary
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: "Server-sent events: token events, then one done event", content: { text/event-stream: {} } }
+        "404": { $ref: "#/components/responses/NotFound" }
