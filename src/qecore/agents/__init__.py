@@ -70,7 +70,17 @@ def agent(name: str) -> Callable[[Agent], Agent]:
 
 
 def get_agent(name: str) -> Agent:
-    from qecore.agents import builtin, careflow, evals, jira, rca, risk, shield  # noqa: F401
+    from qecore.agents import (  # noqa: F401
+        builtin,
+        careflow,
+        coverage,
+        evals,
+        jira,
+        junit,
+        rca,
+        risk,
+        shield,
+    )
     from qecore.redteam import ai, appsec, scope  # noqa: F401 - register the agents
 
     if name not in REGISTRY:

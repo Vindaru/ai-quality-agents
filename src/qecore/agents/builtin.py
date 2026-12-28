@@ -129,6 +129,10 @@ def command_agent(ctx: AgentContext) -> AgentResult:
     tail = tail_of(ctx, out, int(ctx.params.get("tail", 25)))
     passed = code in ctx.params.get("pass_codes", [0])
     last = next((line for line in reversed(tail.splitlines()) if line.strip()), "")
+    # Tools often end with a warning on stderr; `summary` names the line that matters instead.
+    pattern = ctx.params.get("summary")
+    if found := list(re.finditer(pattern, out, re.M)) if pattern else []:
+        last = ctx.guard.mask(found[-1][0].strip())
     return AgentResult(
         passed=passed,
         summary=f"exit {code}: {last[:160]}" if last else f"exit {code}",

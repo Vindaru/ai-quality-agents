@@ -218,7 +218,7 @@ function renderDetail(d) {
   })() : null;
 
   const rcaTask = d.tasks.filter(t => t.output && t.output.root_causes).pop();
-  const VERDICT = { new: "failed", recurring: "pending", flaky: "pending", environment: "queued", "no history": "queued" };
+  const VERDICT = { new: "failed", recurring: "pending", known: "pending", flaky: "pending", environment: "queued", "no history": "queued" };
   const causes = rcaTask && rcaTask.output.root_causes.length ? h("div", {}, h("h2", { class: "section" }, "Root causes"),
     h("table", {}, h("thead", {}, h("tr", {}, ["Cause", "Kind", "Tests", "Evidence", "Next step"].map(t => h("th", {}, t)))),
       h("tbody", {}, rcaTask.output.root_causes.map(c => h("tr", {},

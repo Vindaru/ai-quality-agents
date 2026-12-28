@@ -54,7 +54,7 @@ def factors(
         value = 1.0 if p1 else min(1.0, 10 * failed / len(results))
         out["failing_tests"] = (
             value,
-            f"{failed} of {len(results)} tests failing, {p1:g} of them P1",
+            f"{failed} of {len(results)} tests failing; {p1:g} P1 cases failing or not run",
         )
         flaky = sum(1 for r in results if r["status"] == "flaky")
         flaky += metrics.get("flaky_tests", 0)

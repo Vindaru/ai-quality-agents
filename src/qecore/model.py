@@ -82,6 +82,7 @@ class Defect(BaseModel):
     requirement_id: str = ""
     evidence: str = ""
     tracker_key: str = ""  # set once an issue tracker adapter files it
+    test_id: str = ""  # the one case it is about, when the adapter knows it
 
 
 class Risk(BaseModel):

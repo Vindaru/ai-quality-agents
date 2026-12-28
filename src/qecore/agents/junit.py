@@ -1,0 +1,145 @@
+"""JUnit XML: the one test report format nearly every runner writes.
+
+Maven Surefire, Gradle, pytest (``--junitxml``), Jest, Playwright, Go and .NET tools all write it,
+so this reader is how the platform takes results from a stack it has no adapter for::
+
+    - name: unit-tests
+      agent: junit_results
+      params: {results: ["*/target/surefire-reports/*.xml"], root: ../claimstream}
+
+Each test is indexed under every name a person might write for it: ``RuleChainTest.method``,
+``com.acme.RuleChainTest.method`` and ``test_file.py::test_name``. Parameters (``[1]``,
+``(String, int)``) are dropped, and a parameterised test keeps its worst outcome.
+
+Old reports are a trap: a stale file from last week reads as a passing test today. With
+``max_age_minutes`` set, older files are left out and listed as stale.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+import xml.etree.ElementTree as ET
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from qecore.agents import AgentContext, AgentResult, agent
+from qecore.model import TestResult
+
+RANK = {"failed": 3, "flaky": 2, "skipped": 1, "passed": 0}
+_PARAMS = re.compile(r"\s*(\(.*\))?\s*(\[.*\])?\s*$")
+
+
+@dataclass
+class Test:
+    name: str  # the canonical name: Class.method or path.py::test
+    status: str
+    message: str = ""
+    duration_ms: int = 0
+    file: str = ""
+    keys: set[str] = field(default_factory=set)
+
+
+def _base(name: str) -> str:
+    return _PARAMS.sub("", name).strip()
+
+
+def keys_for(classname: str, name: str) -> tuple[str, set[str]]:
+    """Every name this test could be written as, and the one to show."""
+    method = _base(name)
+    parts = [p for p in classname.split(".") if p]
+    keys = {method} if not parts else set()
+    if parts:
+        keys.add(f"{classname}.{method}")
+        keys.add(f"{parts[-1]}.{method}")  # Java: the simple class name
+        # pytest: the dotted module path, with any trailing parts being classes in the file.
+        for i in range(1, len(parts) + 1):
+            path = "/".join(parts[:i]) + ".py"
+            keys.add("::".join([path, *parts[i:], method]))
+    if not parts:
+        return method, keys
+    if method.startswith("test_") or any(p.startswith("test_") for p in parts):
+        # pytest: the module path runs to the first capitalised part; the rest are classes.
+        cut = next((i for i, p in enumerate(parts) if p[:1].isupper()), len(parts))
+        return "::".join(["/".join(parts[:cut]) + ".py", *parts[cut:], method]), keys
+    return f"{parts[-1]}.{method}", keys  # Java and most others: SimpleClass.method
+
+
+def _status(case: ET.Element) -> tuple[str, str]:
+    for tag, status in (("failure", "failed"), ("error", "failed"), ("skipped", "skipped")):
+        node = case.find(tag)
+        if node is not None:
+            text = node.get("message") or (node.text or "")
+            return status, " ".join(text.split())[:400]
+    # Surefire records a test that passed on a rerun as flakyFailure / flakyError.
+    if case.find("flakyFailure") is not None or case.find("flakyError") is not None:
+        return "flaky", "passed on a rerun"
+    return "passed", ""
+
+
+def read(paths: list[Path]) -> dict[str, Test]:
+    """All tests in these files, one per canonical name, each keeping its worst outcome."""
+    tests: dict[str, Test] = {}
+    for path in paths:
+        root = ET.parse(path).getroot()
+        for case in root.iter("testcase"):
+            shown, keys = keys_for(case.get("classname", ""), case.get("name", ""))
+            status, message = _status(case)
+            ms = int(float(case.get("time") or 0) * 1000)
+            seen = tests.get(shown)
+            if seen is None:
+                tests[shown] = Test(shown, status, message, ms, path.name, keys)
+                continue
+            seen.duration_ms += ms
+            seen.keys |= keys
+            if RANK[status] > RANK[seen.status]:
+                seen.status, seen.message = status, message
+    return tests
+
+
+def index(tests: dict[str, Test]) -> dict[str, Test]:
+    return {key: t for t in tests.values() for key in t.keys | {t.name}}
+
+
+def find(
+    root: Path, globs: list[str], max_age_minutes: float | None
+) -> tuple[list[Path], list[str]]:
+    """The report files to read, and the ones left out as stale."""
+    files = sorted({p for g in globs for p in root.glob(g) if p.is_file()})
+    if not max_age_minutes:
+        return files, []
+    cutoff = time.time() - float(max_age_minutes) * 60
+    fresh = [p for p in files if p.stat().st_mtime >= cutoff]
+    stale = [str(p.relative_to(root)) for p in files if p.stat().st_mtime < cutoff]
+    return fresh, stale
+
+
+@agent("junit_results")
+def junit_results_agent(ctx: AgentContext) -> AgentResult:
+    root = (ctx.workdir / ctx.params.get("root", ".")).resolve()
+    globs = ctx.params.get("results") or []
+    if not globs:
+        raise ValueError("junit_results: params.results must list JUnit XML globs")
+    files, stale = find(root, globs, ctx.params.get("max_age_minutes"))
+    tests = read(files)
+    counts = Counter(t.status for t in tests.values())
+    records = [
+        TestResult(
+            test_id=t.name,
+            status=t.status,
+            project=t.file,
+            duration_ms=t.duration_ms,
+            message=ctx.guard.mask(t.message),
+        )
+        for t in tests.values()
+    ]
+    note = f"; {len(stale)} stale reports left out" if stale else ""
+    return AgentResult(
+        passed=bool(tests),
+        summary=f"{len(tests)} tests in {len(files)} reports: {counts['passed']} passed, "
+        f"{counts['failed']} failed, {counts['flaky']} flaky, {counts['skipped']} skipped{note}",
+        output={"reports": len(files), "stale": stale},
+        metrics={f"tests_{k}": float(counts[k]) for k in RANK},
+        records=records,
+    )

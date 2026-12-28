@@ -1,0 +1,68 @@
+# ClaimStream (Java claims engine + Python Claims Copilot) through the platform, with no
+# ClaimStream-specific code: JUnit reports, its own coverage map and its eval runs.
+# Clone ClaimStream next to this repo (../claimstream). Needs Java 21, and python3 with the
+# copilot's requirements (a virtualenv with claims-copilot/requirements.txt, activated).
+# The Spring services' tests use Testcontainers; without Docker their cases show "not run".
+name: claimstream-qe
+description: Shield, Java and copilot tests, AI evals, coverage map, root cause, risk, sign-off.
+pack: healthcare
+
+stages:
+  - name: release-shield
+    agent: release_shield
+    params: {repo: ../../claimstream, base: origin/main}
+
+  # Rules engine, domain, batch and outbox: no Docker needed. With Docker, drop the -pl list
+  # and the Spring services' Testcontainers tests run too, proving the cases now "not run".
+  - name: engine-tests
+    agent: command
+    params:
+      cwd: ../../claimstream
+      cmd: [./mvnw, -B, test, -pl, "claims-domain,adjudication-engine,batch-intake,event-outbox"]
+      summary: 'BUILD \w+|Tests run: \d+, Failures: \d+, Errors: \d+, Skipped: \d+$'
+      timeout: 1200
+    continue_on_failure: true  # a failing test is coverage's to report, case by case
+
+  - name: copilot-tests
+    agent: command
+    params:
+      cwd: ../../claimstream/claims-copilot
+      cmd: [python3, -m, pytest, -q, -p, no:cacheprovider, --junitxml=../target/qe/pytest.xml]
+      summary: '^\d+ (passed|failed).*'
+      timeout: 900
+    continue_on_failure: true
+
+  - name: copilot-evals  # the golden set on the free stand-in model, gated on its baseline
+    agent: command
+    params:
+      cwd: ../../claimstream/claims-copilot
+      cmd: [python3, eval_harness.py]
+      metrics: {eval_cases_passed: '^(\d+)/\d+ cases pass'}
+      summary: '^\d+/\d+ cases pass.*'
+
+      timeout: 900
+    continue_on_failure: true
+
+  - name: coverage  # the team's 232 cases, each matched to the tests that prove it
+    agent: coverage_map
+    params:
+      root: ../../claimstream
+      map: docs/TEST_COVERAGE.md
+      results: ["*/target/surefire-reports/*.xml", target/qe/pytest.xml]
+      evals: [claims-copilot/runs/*.json]
+      max_age_minutes: 180  # reports from an earlier day are not today's results
+      p1: [ELG, DUP, PRC, DED, ACC, PHI]  # money and access: a wrong answer here is a harm
+
+  - name: root-cause
+    agent: root_cause
+    params: {repo: ../../claimstream, base: origin/main}
+
+  - name: release-risk
+    agent: release_risk
+
+  - name: release-readiness
+    agent: release_readiness
+    approval:
+      prompt: >-
+        Review the release gates, the known defects and the cases whose tests did not run.
+        Approve to sign off this ClaimStream release.
