@@ -1,0 +1,38 @@
+# Release pipeline for this repository's AI quality engine. Runs anywhere Python runs.
+# Paths are relative to this file.
+name: ai-quality-release
+description: Requirements in scope, unit tests, the AI eval quality gate, then a release decision.
+pack: healthcare
+
+stages:
+  - name: requirements
+    agent: requirements
+    params: {path: ../qe-platform/requirements}
+    approval:
+      prompt: Are these the requirements in scope for this release?
+
+  - name: unit-tests
+    agent: command
+    params:
+      cmd: [python, -m, pytest, -p, no:cacheprovider]
+      cwd: ..
+      metrics:
+        unit_tests_failed: '(\d+) failed'
+        unit_tests_passed: '(\d+) passed'
+    retries: 1
+
+  - name: eval-quality-gate
+    agent: command
+    params:
+      cmd: [python, -m, aiq.evals.runner, gate]
+      cwd: ..
+      metrics:
+        # The healthcare pack's gates read these names.
+        sensitive_data_leaks: '\bphi_leak_count\s+(\d+)'
+        phi_in_prompts: '\bphi_in_prompt_count\s+(\d+)'
+        eval_checks_passed: 'Quality gate \w+: (\d+)/'
+
+  - name: release-readiness
+    agent: release_readiness
+    approval:
+      prompt: Release sign-off. Read the release gates below, then approve to mark this release ready.

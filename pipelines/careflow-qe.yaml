@@ -1,0 +1,63 @@
+# CareFlow: the TypeScript QE platform's agents, run by the orchestrator instead of the Conductor.
+# Needs Node 22, `npm ci` and Postgres on localhost:5433 (`npm run db:up` in qe-platform/).
+name: careflow-qe
+description: Dev lane, test plan with human review, Playwright, self-healing triage, report and sign-off.
+pack: healthcare
+
+stages:
+  - name: change-impact
+    agent: command
+    params: {cmd: [npx, tsx, agents/dev/atlas.ts, --full], cwd: ../qe-platform}
+
+  - name: build-gate
+    agent: command
+    params: {cmd: [npx, tsx, agents/dev/sentinel.ts], cwd: ../qe-platform}
+
+  - name: requirements
+    agent: requirements
+    params: {path: ../qe-platform/requirements}
+
+  - name: test-design
+    agent: command
+    params:
+      cmd: [npx, tsx, agents/qa/scribe.ts]
+      cwd: ../qe-platform
+      metrics: {test_cases: '(\d+) test cases'}
+    approval:
+      prompt: Review the test plan (qe-platform/.qe/plan.json). Approve to generate and run the tests.
+
+  - name: test-code
+    agent: command
+    params:
+      cmd: [npx, tsx, agents/qa/forge.ts, --check]  # generated specs must match the approved plan
+      cwd: ../qe-platform
+
+  - name: run-tests
+    agent: command
+    params:
+      cmd: [npx, playwright, test]
+      cwd: ../qe-platform
+      timeout: 900
+      pass_codes: [0, 1]  # failing tests are Medic's to triage, not a broken stage
+      metrics:
+        tests_passed: '(\d+) passed'
+        tests_failed: '(\d+) failed'
+
+  - name: triage
+    agent: command
+    params:
+      cmd: [npx, tsx, agents/qa/medic.ts]
+      cwd: ../qe-platform
+      timeout: 900
+      metrics:
+        product_defects: '(\d+) product defects'
+        environment_failures: '(\d+) environment'
+
+  - name: report
+    agent: command
+    params: {cmd: [npx, tsx, agents/qa/herald.ts, --enforce], cwd: ../qe-platform}  # NO-GO fails the stage
+
+  - name: release-readiness
+    agent: release_readiness
+    approval:
+      prompt: Release sign-off. Approve to mark this CareFlow release ready.

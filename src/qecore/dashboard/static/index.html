@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QE platform</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #1d2433; --muted: #5b6475; --line: #e3e6ec;
+    --accent: #2f5bea; --ok: #1f7a4d; --ok-bg: #e5f4ec; --bad: #b42318; --bad-bg: #fde8e7;
+    --wait: #8a5a00; --wait-bg: #fff3d6; --run: #2f5bea; --run-bg: #e6edff; --idle-bg: #eef0f4;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; }
+  header .spacer { flex: 1; }
+  select, input, button, textarea { font: inherit; }
+  select, input, textarea { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: #fff; }
+  button { border: 1px solid var(--accent); background: var(--accent); color: #fff; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  button.secondary { background: #fff; color: var(--accent); }
+  button.danger { border-color: var(--bad); background: #fff; color: var(--bad); }
+  button:disabled { opacity: .5; cursor: default; }
+  main { display: grid; grid-template-columns: 320px 1fr; gap: 16px; padding: 16px 24px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
+  .stack { display: grid; gap: 16px; align-content: start; }
+  .run-item { padding: 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
+  .run-item:hover { background: var(--bg); }
+  .run-item.active { border-color: var(--accent); background: var(--run-bg); }
+  .run-item .top { display: flex; justify-content: space-between; gap: 8px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .s-passed, .s-approved, .v-GO { color: var(--ok); background: var(--ok-bg); }
+  .s-failed, .s-rejected, .v-NO-GO { color: var(--bad); background: var(--bad-bg); }
+  .s-waiting_approval, .s-pending, .v-GO-WITH-REVIEW, .s-interrupted { color: var(--wait); background: var(--wait-bg); }
+  .s-running { color: var(--run); background: var(--run-bg); }
+  .s-queued { color: var(--muted); background: var(--idle-bg); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .run-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .run-head h3 { margin: 0; font-size: 18px; }
+  .gate { border: 1px solid var(--wait); background: var(--wait-bg); border-radius: 8px; padding: 12px; margin: 12px 0; }
+  .gate .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .gate input { flex: 1; min-width: 140px; }
+  pre { background: #0f1422; color: #d7dbe5; padding: 10px; border-radius: 6px; overflow: auto; max-height: 220px; font-size: 12px; white-space: pre-wrap; }
+  details summary { cursor: pointer; color: var(--accent); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .empty { color: var(--muted); padding: 8px 0; }
+  .bar { height: 6px; background: var(--idle-bg); border-radius: 3px; overflow: hidden; min-width: 60px; }
+  .bar > span { display: block; height: 100%; background: var(--ok); }
+  @media (max-width: 960px) { main, .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>QE platform</h1>
+  <span class="muted small" id="pack-note"></span>
+  <span class="spacer"></span>
+  <select id="pipeline" aria-label="Pipeline"></select>
+  <button id="start">Start run</button>
+</header>
+<main>
+  <div class="stack">
+    <section class="panel"><h2>Approvals waiting</h2><div id="inbox"></div></section>
+    <section class="panel"><h2>Runs</h2><div id="runs"></div></section>
+  </div>
+  <div class="stack">
+    <section class="panel" id="detail"><div class="empty">Start a run or pick one on the left.</div></section>
+    <section class="panel"><h2>Agent activity</h2><div id="agents"></div></section>
+  </div>
+</main>
+<script>
+// Every value from the API is inserted as text, never as HTML: summaries come from tool output.
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") el.className = v; else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false)
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+const api = (path, opts) => fetch(path, opts).then(async r => { if (!r.ok) throw new Error((await r.json()).detail || r.statusText); return r.json(); });
+const chip = (status, label) => h("span", { class: "chip s-" + status }, label || status.replace("_", " "));
+const verdictChip = v => v ? h("span", { class: "chip v-" + v.replaceAll(" ", "-") }, v) : null;
+const when = t => t ? new Date(t * 1000).toLocaleTimeString() : "";
+const dur = ms => ms == null ? "" : ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " s";
+const since = (a, b) => dur(Math.round(((b || Date.now() / 1000) - a) * 1000));
+let selected = new URLSearchParams(location.hash.slice(1)).get("run");
+let approver = localStorage.getItem("approver") || "";
+
+async function loadPipelines() {
+  const list = await api("/api/pipelines");
+  const sel = document.getElementById("pipeline");
+  sel.replaceChildren(...list.map(p => h("option", { value: p.file, disabled: !!p.error }, p.error ? p.file + " (invalid)" : `${p.name} · ${p.pack} pack`)));
+}
+
+document.getElementById("start").onclick = async () => {
+  const btn = document.getElementById("start"); btn.disabled = true;
+  try { const r = await api("/api/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pipeline: document.getElementById("pipeline").value }) }); select(r.run_id); }
+  catch (e) { alert(e.message); } finally { btn.disabled = false; }
+};
+
+function select(id) { selected = id; location.hash = "run=" + id; refresh(); }
+
+async function decide(runId, stage, approve, noteEl, nameEl) {
+  approver = nameEl.value.trim();
+  if (!approver) { nameEl.focus(); return; }
+  localStorage.setItem("approver", approver);
+  try { await api(`/api/runs/${runId}/approvals/${encodeURIComponent(stage)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approve, by: approver, note: noteEl.value }) }); }
+  catch (e) { alert(e.message); }
+  refresh();
+}
+
+function renderRuns(runs) {
+  const box = document.getElementById("runs");
+  if (!runs.length) return box.replaceChildren(h("div", { class: "empty" }, "No runs yet."));
+  box.replaceChildren(...runs.map(r => h("div", { class: "run-item" + (r.id === selected ? " active" : ""), onclick: () => select(r.id) },
+    h("div", { class: "top" }, h("strong", {}, r.pipeline), chip(r.status)),
+    h("div", { class: "small muted" }, `${when(r.started_at)} · ${since(r.started_at, r.finished_at)} · ${r.pack} pack`),
+    r.verdict ? h("div", { class: "small" }, verdictChip(r.verdict)) : null)));
+}
+
+function renderInbox(items) {
+  const box = document.getElementById("inbox");
+  if (!items.length) return box.replaceChildren(h("div", { class: "empty" }, "Nothing waiting for a person."));
+  box.replaceChildren(...items.map(a => h("div", { class: "run-item", onclick: () => select(a.run_id) },
+    h("div", { class: "top" }, h("strong", {}, a.stage), chip("pending", "waiting " + since(a.requested_at))),
+    h("div", { class: "small muted" }, a.pipeline + " · " + a.prompt))));
+}
+
+function renderAgents(rows) {
+  const box = document.getElementById("agents");
+  if (!rows.length) return box.replaceChildren(h("div", { class: "empty" }, "No agent has run yet."));
+  box.replaceChildren(h("table", {},
+    h("thead", {}, h("tr", {}, ["Agent", "Tasks", "Pass rate", "Running", "Avg time", "Tokens", "Last seen"].map(t => h("th", {}, t)))),
+    h("tbody", {}, rows.map(r => {
+      const done = (r.passed || 0) + (r.failed || 0), rate = done ? Math.round(100 * r.passed / done) : 0;
+      return h("tr", {}, h("td", {}, h("strong", {}, r.agent)), h("td", { class: "num" }, r.tasks),
+        h("td", {}, h("div", { class: "bar", title: rate + "%" }, h("span", { style: `width:${rate}%` })), h("span", { class: "small muted" }, done ? rate + "%" : "–")),
+        h("td", { class: "num" }, r.running || 0), h("td", { class: "num" }, dur(r.avg_ms)), h("td", { class: "num" }, r.tokens || 0),
+        h("td", { class: "small muted" }, when(r.last_seen)));
+    }))));
+}
+
+function renderDetail(d) {
+  const r = d.run, box = document.getElementById("detail");
+  const byStage = {};
+  for (const t of d.tasks) (byStage[t.stage] ||= []).push(t);
+  const approvals = Object.fromEntries(d.approvals.map(a => [a.stage, a]));
+  const stageNames = d.stages.length ? d.stages.map(s => s.name) : Object.keys(byStage);
+  const spanUrl = d.spans.map(s => s.attributes && s.attributes.langfuse_url).find(Boolean);
+
+  const rows = stageNames.map(name => {
+    const tries = byStage[name] || [], last = tries[tries.length - 1], meta = d.stages.find(s => s.name === name) || {};
+    const appr = approvals[name];
+    return h("tr", {},
+      h("td", {}, h("strong", {}, name), h("div", { class: "small muted" }, meta.agent || (last && last.agent) || "")),
+      h("td", {}, last ? chip(last.status) : chip("queued", "not started"), tries.length > 1 ? h("div", { class: "small muted" }, `attempt ${last.attempt}`) : null),
+      h("td", { class: "num" }, last ? dur(last.duration_ms ?? Math.round((Date.now() / 1000 - last.started_at) * 1000)) : ""),
+      h("td", {}, last ? last.summary || (last.status === "running" ? "working…" : "") : "",
+        appr ? h("div", { class: "small" }, chip(appr.status, appr.status === "pending" ? "approval pending" : `${appr.status} by ${appr.decided_by}`), appr.note ? " " + appr.note : "") : null,
+        last && last.output && last.output.tail ? h("details", {}, h("summary", { class: "small" }, "output"), h("pre", {}, last.output.tail)) : null));
+  });
+
+  const pending = d.approvals.find(a => a.status === "pending");
+  let gate = null;
+  if (pending) {
+    const name = h("input", { placeholder: "Your name", value: approver, "aria-label": "Your name" });
+    const note = h("input", { placeholder: "Note (optional)", "aria-label": "Note" });
+    gate = h("div", { class: "gate" }, h("strong", {}, "Approval needed: " + pending.stage), h("div", {}, pending.prompt),
+      h("div", { class: "row" }, name, note,
+        h("button", { onclick: () => decide(r.id, pending.stage, true, note, name) }, "Approve"),
+        h("button", { class: "danger", onclick: () => decide(r.id, pending.stage, false, note, name) }, "Reject")));
+  }
+
+  const release = d.tasks.filter(t => t.agent === "release_readiness" && t.output && t.output.gates).pop();
+  const gates = release ? h("div", {}, h("h2", {}, "Release gates"), h("table", {},
+    h("thead", {}, h("tr", {}, ["Gate", "Value", "Max", "Blocks", "Result"].map(t => h("th", {}, t)))),
+    h("tbody", {}, release.output.gates.map(g => h("tr", {}, h("td", {}, g.gate), h("td", { class: "num" }, g.value ?? "–"), h("td", { class: "num" }, g.max),
+      h("td", {}, g.blocks ? "yes" : "no"), h("td", {}, chip(g.state === "pass" ? "passed" : g.state === "fail" ? "failed" : "pending", g.state))))))) : null;
+
+  const events = h("details", {}, h("summary", { class: "small" }, `Audit trail (${d.events.length} events)`),
+    h("table", {}, h("tbody", {}, d.events.map(e => h("tr", {}, h("td", { class: "small muted" }, when(e.ts)), h("td", { class: "small" }, e.kind),
+      h("td", { class: "small" }, Object.entries(e.data).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ")))))));
+
+  const compliance = Object.keys(d.compliance || {}).length ? h("details", {}, h("summary", { class: "small" }, "Compliance mapping (" + r.pack + " pack)"),
+    h("table", {}, h("tbody", {}, Object.entries(d.compliance).flatMap(([std, items]) => Object.entries(items).map(([ctl, how]) =>
+      h("tr", {}, h("td", { class: "small" }, std + " " + ctl), h("td", { class: "small" }, how))))))) : null;
+
+  const stale = r.status === "running" && !d.tasks.some(t => t.status === "running");
+  box.replaceChildren(...[
+    h("div", { class: "run-head" }, h("h3", {}, r.pipeline), stale ? chip("interrupted", "stopped mid-run") : chip(r.status), verdictChip(r.verdict),
+      r.status === "running" && !stale ? h("span", { class: "small muted" }, "updating live") : null),
+    h("div", { class: "small muted" }, `${r.id} · started ${when(r.started_at)} · ${since(r.started_at, r.finished_at)} · ${r.pack} pack · trace ${r.trace_id}`,
+      spanUrl ? [" · ", h("a", { href: spanUrl, target: "_blank", rel: "noopener" }, "open in Langfuse")] : ""),
+    stale ? h("p", {}, "The process running this pipeline stopped. Resume runs the interrupted stage again; finished stages are kept.")
+      : r.summary ? h("p", {}, r.summary) : null,
+    gate,
+    h("table", {}, h("thead", {}, h("tr", {}, ["Stage", "Status", "Time", "Result"].map(t => h("th", {}, t)))), h("tbody", {}, rows)),
+    gates, h("div", { style: "margin-top:12px" }, events), compliance,
+    stale ? h("div", { style: "margin-top:12px" }, h("button", { class: "secondary", onclick: async () => { await api(`/api/runs/${r.id}/resume`, { method: "POST" }); refresh(); } }, "Resume (after a restart)")) : null,
+  ].filter(Boolean));
+}
+
+async function refresh() {
+  try {
+    const [runs, inbox, agents] = await Promise.all([api("/api/runs"), api("/api/approvals"), api("/api/agents")]);
+    renderRuns(runs); renderInbox(inbox); renderAgents(agents);
+    if (!selected && runs.length) selected = runs[0].id;
+    if (selected && document.activeElement?.tagName !== "INPUT") renderDetail(await api("/api/runs/" + selected));
+  } catch (e) { console.error(e); }
+}
+loadPipelines(); refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

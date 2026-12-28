@@ -1,0 +1,302 @@
+"""The event store: the single source of truth for every run, task, approval and span.
+
+SQLite by default, so the platform runs anywhere with no setup. Every write is a short
+transaction, so the dashboard can read while a pipeline runs. ``events`` is append-only: it is the
+audit trail of who and what did each thing, and when.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY,
+    pipeline TEXT NOT NULL,
+    pipeline_path TEXT NOT NULL,
+    pack TEXT NOT NULL,
+    trace_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    started_at REAL NOT NULL,
+    finished_at REAL,
+    verdict TEXT,
+    summary TEXT
+);
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES runs(id),
+    stage TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    status TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    started_at REAL NOT NULL,
+    finished_at REAL,
+    duration_ms INTEGER,
+    summary TEXT,
+    output TEXT,
+    error TEXT,
+    trace_id TEXT,
+    tokens INTEGER DEFAULT 0,
+    cost_usd REAL DEFAULT 0,
+    worker TEXT  -- host:pid of the process running it, to tell a live task from an orphan
+);
+CREATE TABLE IF NOT EXISTS approvals (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES runs(id),
+    stage TEXT NOT NULL,
+    prompt TEXT,
+    status TEXT NOT NULL,
+    requested_at REAL NOT NULL,
+    decided_at REAL,
+    decided_by TEXT,
+    note TEXT,
+    UNIQUE (run_id, stage)
+);
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    ts REAL NOT NULL,
+    kind TEXT NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS spans (
+    id TEXT PRIMARY KEY,
+    trace_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    started_at REAL NOT NULL,
+    duration_ms INTEGER,
+    status TEXT,
+    attributes TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tasks_run ON tasks(run_id);
+CREATE INDEX IF NOT EXISTS events_run ON events(run_id);
+CREATE INDEX IF NOT EXISTS spans_run ON spans(run_id);
+"""
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    out = dict(row)
+    for key in ("output", "attributes", "data"):
+        if isinstance(out.get(key), str):
+            out[key] = json.loads(out[key])
+    return out
+
+
+# Columns added after the first release of the schema: (table, column, type).
+ADDED_COLUMNS = [("tasks", "worker", "TEXT")]
+
+
+class Store:
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        with self._conn() as db:
+            db.executescript(SCHEMA)
+            for table, column, kind in ADDED_COLUMNS:  # stores created by an earlier version
+                have = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                if column not in have:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+
+    @contextmanager
+    def _conn(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA foreign_keys=ON")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def _write(self, sql: str, params: tuple[Any, ...]) -> None:
+        with self._lock, self._conn() as db:
+            db.execute(sql, params)
+
+    def _one(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+        with self._conn() as db:
+            return _row(db.execute(sql, params).fetchone())
+
+    def _all(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        with self._conn() as db:
+            return [_row(r) for r in db.execute(sql, params).fetchall()]  # type: ignore[misc]
+
+    # --- events (append-only audit trail) -----------------------------------------------------
+
+    def event(self, run_id: str, kind: str, **data: Any) -> None:
+        self._write(
+            "INSERT INTO events (run_id, ts, kind, data) VALUES (?, ?, ?, ?)",
+            (run_id, time.time(), kind, json.dumps(data, default=str)),
+        )
+
+    def events(self, run_id: str) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM events WHERE run_id = ? ORDER BY seq", (run_id,))
+
+    # --- runs -----------------------------------------------------------------------------------
+
+    def create_run(self, pipeline: str, pipeline_path: str, pack: str) -> str:
+        run_id = new_id("run")
+        self._write(
+            "INSERT INTO runs (id, pipeline, pipeline_path, pack, trace_id, status, started_at)"
+            " VALUES (?, ?, ?, ?, ?, 'running', ?)",
+            (run_id, pipeline, pipeline_path, pack, uuid.uuid4().hex, time.time()),
+        )
+        return run_id
+
+    def set_run(
+        self, run_id: str, status: str, *, verdict: str | None = None, summary: str | None = None
+    ) -> None:
+        done = status in ("passed", "failed", "rejected")
+        self._write(
+            "UPDATE runs SET status = ?, verdict = COALESCE(?, verdict),"
+            " summary = COALESCE(?, summary),"
+            " finished_at = CASE WHEN ? THEN ? ELSE NULL END WHERE id = ?",
+            (status, verdict, summary, done, time.time(), run_id),
+        )
+
+    def run(self, run_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM runs WHERE id = ?", (run_id,))
+
+    def runs(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?", (limit,))
+
+    # --- tasks ----------------------------------------------------------------------------------
+
+    def start_task(
+        self, run_id: str, stage: str, agent: str, attempt: int, trace_id: str, worker: str = ""
+    ) -> str:
+        task_id = new_id("task")
+        self._write(
+            "INSERT INTO tasks"
+            " (id, run_id, stage, agent, status, attempt, started_at, trace_id, worker)"
+            " VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?)",
+            (task_id, run_id, stage, agent, attempt, time.time(), trace_id, worker),
+        )
+        return task_id
+
+    def finish_task(
+        self,
+        task_id: str,
+        status: str,
+        *,
+        summary: str = "",
+        output: dict[str, Any] | None = None,
+        error: str = "",
+        tokens: int = 0,
+        cost_usd: float = 0.0,
+    ) -> None:
+        now = time.time()
+        self._write(
+            "UPDATE tasks SET status = ?, finished_at = ?,"
+            " duration_ms = CAST((? - started_at) * 1000 AS INTEGER),"
+            " summary = ?, output = ?, error = ?, tokens = ?, cost_usd = ? WHERE id = ?",
+            (
+                status,
+                now,
+                now,
+                summary,
+                json.dumps(output or {}, default=str),
+                error,
+                tokens,
+                cost_usd,
+                task_id,
+            ),
+        )
+
+    def tasks(self, run_id: str) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM tasks WHERE run_id = ? ORDER BY started_at", (run_id,))
+
+    def running_tasks(self, run_id: str | None = None) -> list[dict[str, Any]]:
+        if run_id is None:
+            return self._all("SELECT * FROM tasks WHERE status = 'running'")
+        return self._all("SELECT * FROM tasks WHERE run_id = ? AND status = 'running'", (run_id,))
+
+    def last_task(self, run_id: str, stage: str) -> dict[str, Any] | None:
+        return self._one(
+            "SELECT * FROM tasks WHERE run_id = ? AND stage = ? ORDER BY attempt DESC LIMIT 1",
+            (run_id, stage),
+        )
+
+    def agent_stats(self) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT agent, COUNT(*) AS tasks, SUM(status = 'passed') AS passed,"
+            " SUM(status = 'failed') AS failed,"
+            " SUM(status = 'running') AS running, CAST(AVG(duration_ms) AS INTEGER) AS avg_ms,"
+            " SUM(tokens) AS tokens, ROUND(SUM(cost_usd), 4) AS cost_usd,"
+            " MAX(started_at) AS last_seen"
+            " FROM tasks GROUP BY agent ORDER BY last_seen DESC"
+        )
+
+    # --- approvals ------------------------------------------------------------------------------
+
+    def request_approval(self, run_id: str, stage: str, prompt: str) -> str:
+        approval_id = new_id("appr")
+        self._write(
+            "INSERT OR IGNORE INTO approvals (id, run_id, stage, prompt, status, requested_at)"
+            " VALUES (?, ?, ?, ?, 'pending', ?)",
+            (approval_id, run_id, stage, prompt, time.time()),
+        )
+        return approval_id
+
+    def approval(self, run_id: str, stage: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM approvals WHERE run_id = ? AND stage = ?", (run_id, stage))
+
+    def decide(self, run_id: str, stage: str, status: str, by: str, note: str) -> bool:
+        """Record a decision once; a second decision on the same gate is refused (returns False)."""
+        with self._lock, self._conn() as db:
+            cur = db.execute(
+                "UPDATE approvals SET status = ?, decided_at = ?, decided_by = ?, note = ?"
+                " WHERE run_id = ? AND stage = ? AND status = 'pending'",
+                (status, time.time(), by, note, run_id, stage),
+            )
+            return cur.rowcount == 1
+
+    def approvals(
+        self, run_id: str | None = None, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        sql, params = (
+            "SELECT a.*, r.pipeline FROM approvals a JOIN runs r ON r.id = a.run_id WHERE 1=1",
+            [],
+        )
+        if run_id:
+            sql, params = sql + " AND a.run_id = ?", [*params, run_id]
+        if status:
+            sql, params = sql + " AND a.status = ?", [*params, status]
+        return self._all(sql + " ORDER BY a.requested_at", tuple(params))
+
+    # --- spans ----------------------------------------------------------------------------------
+
+    def add_span(self, span: dict[str, Any]) -> None:
+        self._write(
+            "INSERT INTO spans"
+            " (id, trace_id, run_id, name, started_at, duration_ms, status, attributes)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                span["id"],
+                span["trace_id"],
+                span["run_id"],
+                span["name"],
+                span["started_at"],
+                span["duration_ms"],
+                span["status"],
+                json.dumps(span["attributes"], default=str),
+            ),
+        )
+
+    def spans(self, run_id: str) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM spans WHERE run_id = ? ORDER BY started_at", (run_id,))
