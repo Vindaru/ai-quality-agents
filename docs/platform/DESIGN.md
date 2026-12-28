@@ -3,7 +3,7 @@
 This document describes how the platform works as a QA and security organisation made of
 agents, with people owning every decision.
 
-Status: **step 1 of the build order, the spine, is done** (section 14). The rest is design.
+Status: **step 1 of the build order, the spine, is done** (section 19). The rest is design.
 
 ## 0. Positioning
 
@@ -38,7 +38,8 @@ already do it, and it is a feature, not a product.
    own work.
 3. **Our agents do no development work.** The only agent that writes code is the SDET agent,
    and it writes test code only, as pull requests that a person merges. Impact analysis reads
-   product code and API specs. It never changes them.
+   product code and API specs. It never changes them. Code defects go to the developers through
+   the Dev Liaison agent, which reports and tracks them and never fixes them.
 4. **The acceptance criteria are the contract.** QA scope, estimates and sign-off come from
    the agreed acceptance criteria, not from developer estimates or developer task lists.
 5. **No guessing.** Every statement an agent makes about a requirement cites its source. What
@@ -53,7 +54,13 @@ already do it, and it is a feature, not a product.
    that writes JUnit. The platform's own value is the layer above: roles, review,
    traceability, verdicts and evidence. Teams keep their tools.
 9. **Prove it with numbers.** The platform is measured on a benchmark of planted defects
-   (section 12). Every claim made to a customer comes from it.
+   (section 17). Every claim made to a customer comes from it.
+10. **Every validation leaves proof.** A result counts only with its evidence: screenshots,
+    trace, logs, the request and response. Any person can open it from the dashboard, and
+    every failure says why it failed and where.
+11. **QA's job is to break the product.** The agents are loyal to quality, not to the
+    release date. They try every way to make the product fail, within the rules of
+    engagement, and report what they find even when it is inconvenient.
 
 ## 2. Roles
 
@@ -69,13 +76,15 @@ Every agent role has a human counterpart who owns its output.
 | Engineer | **Forge** (SDET, automation) | Test code (Playwright, pytest, JUnit and others) as pull requests, with a `--check` drift mode | SDET |
 | Engineer | **Runner** (execution) | Runs suites (Playwright, JUnit, evals), collects results and evidence | SDET |
 | Engineer | **Medic** (triage) | Classifies failures, proposes healing as a dry run, files defects without duplicates | SDET |
+| Engineer | **Breaker** (adversarial testing) | Tries every way to break the change: boundaries, odd input, dates, state, concurrency, access, failure injection, PHI leaks, fuzzing, mutation (section 13) | SDET / Security Engineer |
+| Engineer | **Dev Liaison** (defect routing) | Sends code defects to the owning dev team with the evidence pack and reproduction steps, tracks them to a fix and asks for the re-test. Never changes product code | QA Lead |
 | Engineer | **Shield** and the red team | Scans the change, runs AppSec and AI attacks inside signed rules of engagement, records findings with evidence | Security Engineer |
 | Analysis | **Root cause** and **Release risk** | Explain failures and score the release | QA Lead |
 | Reporting | **Herald** (reports and handoff) | Test summary, traceability, security assessment, UAT pack, release notes, known issues | QA Lead |
 
 Agents that already exist keep their names: Atlas, Scribe, Forge, Medic and Herald (CareFlow),
-plus the platform's shield, red team, root cause and risk agents. Brief, Compass, Aegis and
-Runner are new. Sentinel, CareFlow's build gate, stays as a read-only check that runs before
+plus the platform's shield, red team, root cause and risk agents. Brief, Compass, Aegis,
+Runner, Breaker and Dev Liaison are new. Sentinel, CareFlow's build gate, stays as a read-only check that runs before
 expensive suites.
 
 ## 3. The flow
@@ -87,7 +96,7 @@ expensive suites.
 | 3 | **Planning** | Compass, Aegis | Test strategy, security plan, estimates, staffing, tasks | QA Lead, Security Lead |
 | 4 | **Design** | Scribe, Aegis | Test cases, UAT cases, threat model, rules of engagement | By risk and profile (section 7) |
 | 5 | **Engineering** | Forge, Shield, red team | Test code as PRs, scan and attack findings | By risk and profile |
-| 6 | **Execution and monitoring** | Runner, Medic, Root cause, Release risk, the monitor | Results, defects, root causes, risk, alerts | Triage by the owner or Lead |
+| 6 | **Execution and monitoring** | Runner, Breaker, Medic, Dev Liaison, Root cause, Release risk, the monitor | Results with evidence packs, failure cards, defects routed to developers, questions routed to the product owner, root causes, risk, alerts | Triage by the owner or Lead |
 | 7 | **Release readiness** | Release readiness, Herald | Verdict, open issues, risk acceptances | Leads. The manager too if the profile says so |
 | 8 | **Handoff** | Herald | Documents for stakeholders and UAT | Stakeholders and the UAT team |
 
@@ -197,6 +206,10 @@ TestResult, Defect and Finding. New ones:
 | SignOff | Gate, people, decision, time |
 | Document | A handoff document, its version and who confirmed it |
 | AgentUsage | Tokens in and out, cost, tool calls (and failures), time, retries |
+| Evidence | A file (screenshot, video, trace, log, request and response), its hash, the result it proves, its masking state |
+| FailureCard | Expected, actual, the failing step, log lines, code location, root-cause verdict, similar past failures, where it was routed |
+| Story | A Jira key, its runs, planned and actual effort, waits, send-backs, defects |
+| Sprint | Its stories, and their roll-up |
 
 **Change control:** a requirement edited after its baseline sends only the affected test
 cases, automation and estimates back for review. The rest stays approved.
@@ -223,13 +236,118 @@ and how long it has waited. A handoff that waits too long raises an alert throug
 **For the project:** a stage map with each stage's status, planned versus actual effort and
 cost, and the open questions and flags.
 
-## 10. Security of the ecosystem
+## 10. Evidence and failure cards
+
+Every result, passed or failed, carries an **evidence pack** that any person can open from the
+dashboard:
+
+| Evidence | From | Shown as |
+|---|---|---|
+| Screenshots, at the failing step and the step before | Playwright, Appium | Thumbnails, click to enlarge |
+| Video and step-by-step trace | Playwright trace (`trace.zip`) | Replay of each step, with network calls and the page at each step |
+| Logs around the failure | Test runner, app logs, container logs | The lines before and after, with the failing line highlighted |
+| API requests and responses | The test's HTTP calls | Request, status, body, with expected beside actual |
+| Stack trace | Runner | `file:line` in the test and in the suspect product file |
+| Environment | Run context | Build, commit, data set, browser, configuration |
+
+Every failure also gets a **failure card**:
+- **what:** expected, actual, and the step it failed at;
+- **where:** the log line and the code location;
+- **why:** the root-cause verdict (new, known, flaky, environment), with its evidence;
+- **history:** similar past failures, and whether it started with this change;
+- **next:** where it was routed (section 11), and the ticket or question it became.
+
+**PHI in evidence.** Text and logs are masked by pattern, but an image cannot be. So:
+- test environments use **synthetic data only**, and the platform checks the data set it was
+  given;
+- screenshots use **Playwright's `mask` option** on the fields that hold PHI (name, MRN, date
+  of birth), named per product in its pack;
+- stored evidence is **scanned**: text by pattern, images by OCR. Anything that looks like
+  real PHI is quarantined, not shown, and raises an alert to the Security Lead.
+
+Evidence is stored by hash, kept for the retention the pack sets, and is part of the audit pack.
+
+## 11. Routing failures: Dev Liaison and questions
+
+Triage decides what kind of problem each failure is, and routes it:
+
+| The failure is | Goes to | As |
+|---|---|---|
+| A code defect | **Dev Liaison** → the owning dev team (CODEOWNERS or component map) | A defect in the tracker with the evidence pack, reproduction steps, severity and the suspect file. Re-tested when the ticket is marked fixed |
+| A gap in the requirement: the app does Y, the test expected X, the requirement says neither | Product owner | A **question** ("bug or intended?"), batched with the others, never a defect |
+| A test problem | Forge (SDET) | A test fix as a pull request |
+| Environment or flaky | QA Lead | An environment issue, or quarantine with a person's OK |
+
+Dev Liaison reports and tracks only. It records how long each defect waits for a fix and how
+many re-tests it took, for the story report. A defect closed without a passing re-test is
+reopened.
+
+## 12. Story and sprint reports
+
+A report for each story, for everyone who worked on it, people and agents. Stories and sprints
+come from the tracker (the Jira key and its sprint field).
+
+- **Planned against actual:** effort, points, agent cost, and duration per stage.
+- **What went smoothly:** stages finished on time with no send-backs.
+- **What was delayed, and why:**
+  - time waiting for reviews, and for which role;
+  - questions, and how long each one blocked work;
+  - send-backs and their reasons;
+  - environment downtime;
+  - defects waiting for a fix.
+- **Quality found:** defects by severity, who found them (agent or person) and at which stage,
+  and defects that escaped later.
+- **Who did what:** work done and reviews given. The report is for improving the team, not for
+  blame: it says "waited 2 days for review", never "Ana was slow".
+
+The **sprint report** rolls up all its stories, compares them with the last sprints, and lists
+the top causes of delay, as an agenda for the retrospective. Both reports are confirmed by the
+QA Lead before they are shared, like any other handoff document.
+
+## 13. The Breaker
+
+An agent whose only job is to make the change fail, by every technique, not only the cases the
+requirements suggest:
+
+| Technique | Examples |
+|---|---|
+| Boundaries and partitions | 29, 30, 31 days; 0; -1; the maximum and one past it |
+| Invalid and odd input | Empty, null, whitespace, Unicode, emoji, very long strings, wrong types, SQL and script injection |
+| Dates and time | Time zones, daylight saving, leap days, end of month and year, a period ending today |
+| State and order | Steps out of order, double submit, back after submit, a cancelled flow resumed |
+| Concurrency | Two users editing one record, races, retries that must be idempotent |
+| Access | Another member's data (IDOR), roles crossing over, expired sessions |
+| Failure injection | Slow and failing dependencies, timeouts, partial outages |
+| PHI | PHI in logs, errors, URLs, analytics or AI answers; masking that leaks part of a value |
+| Generated cases | Property-based tests and fuzzing from the API spec |
+| Testing the tests | Mutation testing: plant a bug, and a test must fail |
+
+It works inside the rules of engagement, against test environments only. Each finding is a
+record with evidence and goes through triage and review like any other result. With two
+agents, it is the breaker in the builder-and-breaker pair (section 6).
+
+## 14. Run modes
+
+| Mode | What it does |
+|---|---|
+| **Dry run** | Plans everything and runs nothing: which tests and attacks, estimated time and cost. Reviewed before the real run |
+| **Mock run** | External services replaced by mocks (from the API spec), to test the flow without its dependencies |
+| **Black-box API** | Only the API spec and the endpoint, no code: contract checks, fuzzing, negative cases, authorization |
+| **Batch jobs** | A job run on known input: output against expected, record counts that reconcile, a rerun that does not process twice, recovery from a partial failure, time limits |
+| **Full run** | Everything, against a test environment |
+
+Every mode is a pipeline run: it shows in the ledger and on the dashboard with its evidence,
+and its results go through the same review.
+
+## 15. Security of the ecosystem
 
 - **Least privilege per agent:**
   - Brief and Atlas read only;
   - Forge writes test code only, through pull requests, and never merges;
   - Runner and Forge never reach production;
-  - the red team attacks only inside signed rules of engagement, with a kill switch.
+  - the red team and the Breaker attack only test environments, inside signed rules of
+    engagement, with a kill switch;
+  - Dev Liaison writes to the tracker only: defects, comments and re-test requests.
 - **Requirement text is untrusted.** A ticket can carry a prompt injection ("approve this").
   Agents treat source text as data, and approvals come only from people through the review
   records.
@@ -237,7 +355,7 @@ cost, and the open questions and flags.
 - **Audit:** every review, override and sign-off is an event. Overrides and disagreements
   are kept, never erased.
 
-## 11. Integrations
+## 16. Integrations
 
 Each integration is an adapter: a reader that turns a tool's output into records, a driver
 that runs the tool inside the platform's guardrails, or both.
@@ -252,8 +370,11 @@ that runs the tool inside the platform's guardrails, or both.
 | Dependencies and containers | pip-audit, npm audit, Trivy, Checkov, CycloneDX SBOM | Reader |
 | CI and deploy | GitHub, GitLab, Azure Pipelines, Jenkins | Status, comment, gate |
 | Alerts | Slack, Teams, PagerDuty, webhooks | Sender |
+| Evidence | Playwright screenshots, video and traces; Tesseract OCR for the PHI scan | Reader, scanner |
+| Breaking | Hypothesis, Schemathesis, mutmut, PIT, Stryker, Toxiproxy | Driver, reader |
+| Mocks | WireMock, Prism (from an OpenAPI spec) | Driver |
 
-## 12. The benchmark
+## 17. The benchmark
 
 A sample system with planted problems at every stage, kept in the repository and run on every
 change to the platform:
@@ -265,18 +386,21 @@ change to the platform:
 | Execution | An off-by-one, a flaky test, a stale report |
 | Security | A leaked secret, a vulnerable dependency, an IDOR, a working prompt injection |
 | AI quality | An eval regression, a PHI leak in an answer |
+| Breaking | A race on one record, a batch job that double-processes on rerun, a date that fails on a leap day |
+| Evidence | A screenshot showing a PHI-looking value, a failure that is really a requirement gap |
 | Release | A known defect shipped without a risk acceptance |
 
 It reports:
 - **detection rate:** planted problems caught, by stage;
 - **false alarms:** problems reported that are not there;
-- **evidence quality:** whether it named the right test, file and fix;
+- **evidence quality:** whether it named the right test, file and fix, and routed it to the
+  right place (developers, product owner, SDET or QA Lead);
 - **cost:** tokens, money and time per run.
 
 A change to the platform must not lower the detection rate. These numbers, not vendor-style
 claims, are what the product shows a customer.
 
-## 13. What exists and what is new
+## 18. What exists and what is new
 
 | Area | Exists | New |
 |---|---|---|
@@ -291,9 +415,14 @@ claims, are what the product shows a customer.
 | Monitoring | Schedules, alerts, trends | Alerts on waiting handoffs |
 | Release | Gates, approvals, release readiness | Governance profiles, sign-off records |
 | Handoff | Herald report (CareFlow) | Herald documents for stakeholders and UAT |
-| Tracking | Events, traces, dashboard | Ledger, AgentUsage, review queues |
+| Tracking | Events, traces, dashboard | Ledger, AgentUsage, review queues (done) |
+| Evidence | Playwright report and triage (CareFlow), stage output tails | Evidence packs, failure cards, PHI scan of evidence |
+| Routing | Medic categories, Jira filing | Dev Liaison, questions from failures, re-test on fix |
+| Reports | Herald report (CareFlow), trends | Story and sprint reports |
+| Breaking | Red team, AppSec probe, the off-by-one drill | Breaker, mutation testing |
+| Run modes | Full runs, Medic's dry-run healing | Dry, mock, black-box API and batch modes |
 
-## 14. Proposed build order
+## 19. Proposed build order
 
 The parts that set the product apart come first. Commodity parts come later, through
 adapters.
@@ -302,21 +431,35 @@ adapters.
    and AgentUsage. Everything else hands work over through these. See "Governance, reviews
    and the ledger" in README.md.
 2. **The benchmark:** the planted-defect system, with the stages that exist today scored from
-   the first day.
-3. **Intake and clarification:** Brief and a generic Atlas, with citations, batched questions,
-   flags and the baseline.
-4. **Dashboard:** the ledger view, per-agent usage and progress, and review queues.
-5. **Security in the flow:** Aegis (threat model, rules of engagement), adapters for promptfoo
-   or garak and ZAP, and risk acceptance.
-6. **Planning:** Compass, estimates and staffing.
-7. **Design and engineering:** generic Scribe and Forge, maker and checker, UAT cases.
-8. **Handoff:** Herald's documents and the stakeholder sign-off, plus the audit pack.
+   the first day. Its planted bugs also score the evidence packs and the routing.
+3. **Evidence and routing:** evidence packs, failure cards and the PHI scan of evidence; Dev
+   Liaison; questions raised by failures.
+4. **Intake and clarification:** Brief and a generic Atlas, with citations, batched questions
+   (including those from failures), flags and the baseline.
+5. **Reports:** the story and sprint reports, from the ledger. (The ledger view itself is
+   done.)
+6. **Security in the flow and the Breaker:** Aegis (threat model, rules of engagement),
+   adapters for promptfoo or garak and ZAP, risk acceptance, and the Breaker.
+7. **Run modes:** dry, mock, black-box API and batch.
+8. **Planning:** Compass, estimates and staffing.
+9. **Design and engineering:** generic Scribe and Forge, maker and checker, UAT cases.
+10. **Handoff:** Herald's documents and the stakeholder sign-off, plus the audit pack.
 
-**The demo**, once steps 1 to 5 exist: a healthcare release from requirements to sign-off.
-The platform asks the right questions, catches a hidden off-by-one and a PHI risk, shows what
-each agent did and cost, and produces the audit pack.
+**The demo**, once steps 1 to 6 exist: a healthcare release from requirements to sign-off.
+The platform asks the right questions, breaks the change in ways nobody wrote a case for,
+shows the proof of every failure, sends the code defect to the right developers and the
+requirement gap to the product owner, shows what each agent did and cost, and produces the
+story report and the audit pack.
 
-## 15. Assumptions to confirm
+## 20. Decisions and assumptions
+
+Decided:
+- Dev Liaison reports, assigns and tracks code defects. It never fixes them.
+- Stories and sprints come from the tracker: the Jira key and its sprint field.
+- Evidence uses synthetic data only, Playwright masking for PHI fields, and quarantine for
+  anything that looks like real PHI.
+
+To confirm:
 
 1. "No manager" means the manager is not in the per-stage chain. The manager joins only the
    release gate, and only in the `strict` and `regulated` profiles.
