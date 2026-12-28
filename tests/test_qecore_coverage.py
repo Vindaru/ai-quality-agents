@@ -24,6 +24,9 @@ SUREFIRE = """<?xml version="1.0"?>
   <testcase name="retriedClaimIsOne" classname="com.acme.RulesTest" time="0.01">
     <flakyFailure message="timeout"/>
   </testcase>
+  <testcase name="orphan" classname="com.acme.OtherTest" time="0.01">
+    <failure message="boom in a test no case names"/>
+  </testcase>
   <testcase name="needsDocker" classname="com.acme.ServiceTest" time="0">
     <skipped message="Docker is not available"/>
   </testcase>
@@ -167,7 +170,9 @@ def test_cases_are_proven_only_by_tests_that_ran_and_known_failures_are_defects(
     assert all(results[c]["status"] == "failed" for c in ("ELG-11", "ELG-12"))
 
     m = out["coverage"]["output"]["metrics"]
-    assert (m["unexpected_failures"], m["known_defects"], m["cases_not_automated"]) == (1, 2, 1)
+    # ELG-01 fails, and so does a test that proves no case: both are unexpected.
+    assert (m["unexpected_failures"], m["known_defects"], m["cases_not_automated"]) == (2, 2, 1)
+    assert results["OtherTest.orphan"]["project"] == "junit, in no case of the map"
     assert m["cases_not_run"] == 2 and m["cases_only_on_stand_in_model"] == 1
 
     verdicts = {tuple(c["tests"]): c["verdict"] for c in out["rca"]["output"]["root_causes"]}
@@ -197,3 +202,28 @@ def test_a_command_summary_can_skip_the_warning_a_tool_ends_with(tmp_path):
     path.write_text(yaml.safe_dump({"name": "c", "stages": [stage]}))
     picked = store.tasks(orch.run(path))[0]["summary"]
     assert (plain, picked) == ("exit 0: DeprecationWarning: x", "exit 0: 3 passed in 1.2s")
+
+
+def test_only_this_run_leaves_out_reports_written_before_the_run_began(tmp_path):
+    root = project(tmp_path)
+    old = root / "engine/target/surefire-reports/TEST-RulesTest.xml"
+    hour_ago = time.time() - 3600  # the last run's report: recent, but not this run's
+    os.utime(old, (hour_ago, hour_ago))
+    path = tmp_path / "p.yaml"
+    params = {"root": str(root), "results": ["**/*.xml"], "only_this_run": True}
+    stage = {"name": "unit", "agent": "junit_results", "params": params}
+    path.write_text(yaml.safe_dump({"name": "j", "stages": [stage]}))
+    # The build rewrites pytest.xml during the run; the engine's report is left from before.
+    touch = {
+        "name": "build",
+        "agent": "command",
+        "params": {
+            "cmd": ["python", "-c", f"import os; os.utime({str(root / 'target/qe/pytest.xml')!r})"]
+        },
+    }
+    path.write_text(yaml.safe_dump({"name": "j", "stages": [touch, stage]}))
+    store = Store(tmp_path / "qe.db")
+    run_id = Orchestrator(store, use_langfuse_env=False).run(path)
+    out = next(t for t in store.tasks(run_id) if t["stage"] == "unit")["output"]
+    assert out["stale"] == ["engine/target/surefire-reports/TEST-RulesTest.xml"]
+    assert out["reports"] == 1

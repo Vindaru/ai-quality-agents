@@ -65,7 +65,7 @@ def factors(
 
     if rca is not None:
         new = [c for c in rca["root_causes"] if c["verdict"] == "new"]
-        why = f"{len(new)} failures started with this change"
+        why = f"{len(new)} failure{'s' if len(new) != 1 else ''} started with this change"
         if new and new[0]["suspects"]:
             why += f" (first suspect {new[0]['suspects'][0]['file']})"
         out["new_regressions"] = (min(1.0, len(new) / 2), why)

@@ -31,6 +31,7 @@ class AgentContext:
     statuses: dict[str, str]  # status of each stage that already ran
     pack: Pack
     guard: SensitiveDataGuard
+    run_started: float = 0.0  # when this run began: files older than it are not this run's
     log: Callable[[str], None] = lambda message: None
     # Records earlier stages of this run produced, by kind: requirement, test_case, ...
     records: Callable[[str], list[dict[str, Any]]] = lambda kind: []

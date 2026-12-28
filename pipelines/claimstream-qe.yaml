@@ -18,7 +18,9 @@ stages:
     agent: command
     params:
       cwd: ../../claimstream
-      cmd: [./mvnw, -B, test, -pl, "claims-domain,adjudication-engine,batch-intake,event-outbox"]
+      # -fae: a failing module does not stop the others, so every module reports this run.
+      cmd: [./mvnw, -B, -fae, test, -pl, "claims-domain,adjudication-engine,batch-intake,event-outbox"]
+      pass_codes: [0, 1]  # 1 is "tests failed", which coverage reports case by case
       summary: 'BUILD \w+|Tests run: \d+, Failures: \d+, Errors: \d+, Skipped: \d+$'
       timeout: 1200
     continue_on_failure: true  # a failing test is coverage's to report, case by case
@@ -28,6 +30,7 @@ stages:
     params:
       cwd: ../../claimstream/claims-copilot
       cmd: [python3, -m, pytest, -q, -p, no:cacheprovider, --junitxml=../target/qe/pytest.xml]
+      pass_codes: [0, 1]  # pytest: 1 is "tests failed", 2 and up are errors
       summary: '^\d+ (passed|failed).*'
       timeout: 900
     continue_on_failure: true
@@ -50,7 +53,7 @@ stages:
       map: docs/TEST_COVERAGE.md
       results: ["*/target/surefire-reports/*.xml", target/qe/pytest.xml]
       evals: [claims-copilot/runs/*.json]
-      max_age_minutes: 180  # reports from an earlier day are not today's results
+      only_this_run: true  # a report written before this run began is not this run's result
       p1: [ELG, DUP, PRC, DED, ACC, PHI]  # money and access: a wrong answer here is a harm
 
   - name: root-cause

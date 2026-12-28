@@ -87,6 +87,15 @@ CREATE TABLE IF NOT EXISTS spans (
     status TEXT,
     attributes TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS schedules (
+    name TEXT PRIMARY KEY,
+    last_slot REAL NOT NULL,  -- the latest time slot claimed (or armed) for this schedule
+    run_id TEXT
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS tasks_run ON tasks(run_id);
 CREATE INDEX IF NOT EXISTS events_run ON events(run_id);
 CREATE INDEX IF NOT EXISTS spans_run ON spans(run_id);
@@ -289,6 +298,54 @@ class Store:
         if status:
             sql, params = sql + " AND a.status = ?", [*params, status]
         return self._all(sql + " ORDER BY a.requested_at", tuple(params))
+
+    # --- monitor --------------------------------------------------------------------------------
+
+    def schedule_state(self, name: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM schedules WHERE name = ?", (name,))
+
+    def arm_schedule(self, name: str, slot: float) -> None:
+        self._write("INSERT OR IGNORE INTO schedules (name, last_slot) VALUES (?, ?)", (name, slot))
+
+    def claim_slot(self, name: str, slot: float) -> bool:
+        """Take a time slot for a schedule, atomically: only one monitor gets each slot."""
+        with self._lock, self._conn() as db:
+            cur = db.execute(
+                "UPDATE schedules SET last_slot = ? WHERE name = ? AND last_slot < ?",
+                (slot, name, slot),
+            )
+            return cur.rowcount == 1
+
+    def set_schedule_run(self, name: str, run_id: str) -> None:
+        self._write("UPDATE schedules SET run_id = ? WHERE name = ?", (run_id, name))
+
+    def monitor_since(self) -> float:
+        """When the monitor first ran here; runs that ended before it are history, not news."""
+        self._write(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('monitor_since', ?)",
+            (str(time.time()),),
+        )
+        row = self._one("SELECT value FROM meta WHERE key = 'monitor_since'")
+        return float(row["value"]) if row else time.time()
+
+    def unchecked_runs(self, since: float) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM runs WHERE status IN ('passed', 'failed', 'rejected')"
+            " AND finished_at >= ? AND id NOT IN"
+            " (SELECT run_id FROM events WHERE kind = 'monitor.checked') ORDER BY started_at",
+            (since,),
+        )
+
+    def alerts(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self._all(
+            "SELECT e.run_id, e.ts, e.data, r.pipeline FROM events e JOIN runs r ON r.id = e.run_id"
+            " WHERE e.kind = 'alert.raised' ORDER BY e.seq DESC LIMIT ?",
+            (limit,),
+        )
+        return [
+            {**r["data"], "run_id": r["run_id"], "ts": r["ts"], "pipeline": r["pipeline"]}
+            for r in rows
+        ]
 
     # --- spans ----------------------------------------------------------------------------------
 

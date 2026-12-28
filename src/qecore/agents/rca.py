@@ -288,7 +288,8 @@ def root_cause_agent(ctx: AgentContext) -> AgentResult:
     else:
         parts = [f"{n} {v}" for v, n in sorted(counts.items(), key=lambda kv: -kv[1])]
         summary = f"{failing} failing tests, {len(causes)} root causes: {', '.join(parts)}"
-        top = causes[0]
+        urgent = ["new", "flaky", "environment", "recurring", "no history", "known"]
+        top = min(causes, key=lambda c: urgent.index(c["verdict"]) if c["verdict"] in urgent else 9)
         summary += f". {top['id']}: {top['next_step']}"
     runs = len({h["_run"] for h in history})
     return AgentResult(

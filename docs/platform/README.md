@@ -12,6 +12,8 @@ in **packs**.
   traceability matrix from those records, and the release gates read their coverage from it.
 - **Release shield and eval drift** run on every release: a security tripwire on the changed
   code, and every AI metric compared with the last release (see below).
+- **Phase 6** is the monitor: pipelines on a schedule, alerts when a run is worse than the one
+  before it, and trends on the dashboard (see below).
 - **Phase 5** runs a second product, ClaimStream (Java and Python), through the same core with
   no product-specific code: its JUnit reports, its own coverage map and its eval runs (see below).
 - **Phase 4** is the red team: AI attacks on the RAG bot and an AppSec probe of CareFlow, only
@@ -103,8 +105,10 @@ reports that last one.
   .NET tools all write, into TestResult records. It is how the platform takes results from a
   stack it has no adapter for. Each test is indexed under every name a person writes for it
   (`RuleChainTest.method`, `com.acme.RuleChainTest.method`, `test_x.py::test_y`), and a
-  parameterised test keeps its worst run. With `max_age_minutes`, older reports are left out
-  and listed as stale, so last week's file never reads as today's pass.
+  parameterised test keeps its worst run. With `only_this_run: true`, a report written before
+  the run began is left out and listed as stale, so an old file never reads as today's pass
+  (a build that stops at a failing module leaves the others' old reports behind).
+  `max_age_minutes` is the looser alternative, for reports a CI job hands over.
 - **`coverage_map`** reads a team's own table of test cases (a markdown table under `## Area`
   headings, with case, title, state and proof columns) and finds each case's proof in the JUnit
   reports and the latest eval run. Each area becomes a requirement and each case a test case:
@@ -116,7 +120,8 @@ reports that last one.
   | No test yet | a draft case with no result: `cases_not_automated` |
   | Known failure | a failed result and a `known-defect`: `known_defects` |
 
-  A case whose proofs did not run is "not run", which counts against the P1 gate when its area
+  A failing test that proves no case is still reported (as a result of its own, so root cause
+  sees it) and counted in `unexpected_failures`. A case whose proofs did not run is "not run", which counts against the P1 gate when its area
   is P1 (`p1:`). Metrics: `unexpected_failures` and `known_defects` (both for review; a P1 case blocks through
   `p1_tests_failing`),
   `cases_not_run`, `cases_not_automated`, `cases_only_on_stand_in_model`.
@@ -396,6 +401,76 @@ those run too. Root cause reads all 12 failures as known defects, not as this ch
 python -m qecore run pipelines/claimstream-qe.yaml
 ```
 
+## Monitor
+
+`pipelines/monitor.yaml` says what runs when, and where alerts go:
+
+```yaml
+pack: healthcare                        # alerts are masked with its PHI patterns before they leave
+schedules:
+  - {name: ai-quality-every-6h, pipeline: ai-quality-release.yaml, every: 6h}
+  - {name: claimstream-nightly, pipeline: claimstream-qe.yaml, cron: "17 2 * * *"}   # UTC
+alerts:
+  - webhook: {url_env: QE_ALERT_WEBHOOK}  # Slack-style {"text": ...}; the URL lives in the env
+rules: {risk_jump: 15, approval_waiting_hours: 24}
+```
+
+```bash
+python -m qecore monitor tick      # run what is due and check finished runs: from cron or a timer
+```
+
+```bash
+python -m qecore monitor watch     # or keep it running (one tick a minute)
+```
+
+```bash
+python -m qecore monitor trends claimstream-qe
+```
+
+**Schedules.** `cron` takes the five standard fields, in UTC; `every` takes `30m`, `6h` or `1d`
+(5 minutes at least). Each time slot is claimed in the store before its run starts, so two
+monitors never run the same slot. A schedule is armed at the first tick and first runs at its
+next slot. A monitor that was down runs a missed schedule once, not once per missed slot, and
+says how many it missed.
+
+**Alerts** compare each finished run with the pipeline's previous one, so a known problem is
+raised once, not on every run. The monitor checks every run in the store, scheduled or not.
+Runs that ended before the monitor first ran are history, not news.
+
+| Alert | Severity |
+|---|---|
+| The verdict got worse (GO → GO WITH REVIEW → NO-GO), or a first run is NO-GO | critical for NO-GO, else warning |
+| A gate newly fails | critical if it blocks, warning if it is for review |
+| A failing gate got worse (`p1_tests_failing` 36 → 60) | the same |
+| Tests started failing with this change, with the first suspect file | critical |
+| Release risk rose by `risk_jump` points or more | warning |
+| A stage failed to run | warning |
+| A gate has waited `approval_waiting_hours` for a person | warning |
+| A schedule missed slots while the monitor was down | warning |
+| The verdict improved, or failing gates pass again | info |
+
+Every alert is an `alert.raised` event on its run, masked, with a link to the run when
+`QE_DASHBOARD_URL` is set. The dashboard lists the latest alerts next to the schedules. A
+webhook that fails is recorded as `alert.failed` and never stops the monitor. The webhook URL
+must be `https://`, except a local test receiver on 127.0.0.1.
+
+**Trends.** Each run's page shows its pipeline's last 30 runs:
+- a strip of verdicts, one labelled chip per run;
+- a tile per gate metric and the risk score, with the value, the change since the last run,
+  and a sparkline with the gate's bar as a dashed line;
+- the same numbers in a table.
+
+Click any point to open that run.
+
+A drill on ClaimStream checked the whole loop. Four hourly runs went to a local webhook, with
+an off-by-one planted in `CoveragePeriod.java` before the third (coverage ended a day early):
+1. Run 1 raised the first-run NO-GO, in 3 alerts.
+2. Run 2 was the same, so it raised nothing.
+3. Run 3 raised `p1_tests_failing 36 -> 60`, `unexpected_failures = 1`, and "1 test started
+   failing with this change: `MemberTest.coverageEndDateIsInclusive`; first suspect
+   `CoveragePeriod.java`".
+4. Run 4, after the fix, raised "gates pass again".
+
 ## Integrations
 
 ### Jira
@@ -490,4 +565,4 @@ QE_AUTH=proxy QE_AUTH_PROXY_SECRET=... python -m qecore dashboard
 | 3. Analysis | Root causes across runs (new, recurring, flaky, environment, with suspect files), an explained release risk score | done |
 | 4. Red team | AI red team (OWASP LLM Top 10, mutators, canaries) and an AppSec probe (OpenAPI-driven), under rules of engagement: scope, window, sign-off, non-destructive, budget, kill switch, audit | done |
 | 5. Second product | ClaimStream through the same core, with generic JUnit and coverage-map readers and no product adapter | done |
-| 6. Monitor | Scheduled runs, trends, alerts | |
+| 6. Monitor | Scheduled runs (cron and intervals, one run per slot), alerts on change (webhook, masked), trends on the dashboard | done |

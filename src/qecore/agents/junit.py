@@ -11,8 +11,10 @@ Each test is indexed under every name a person might write for it: ``RuleChainTe
 ``com.acme.RuleChainTest.method`` and ``test_file.py::test_name``. Parameters (``[1]``,
 ``(String, int)``) are dropped, and a parameterised test keeps its worst outcome.
 
-Old reports are a trap: a stale file from last week reads as a passing test today. With
-``max_age_minutes`` set, older files are left out and listed as stale.
+Old reports are a trap: a stale file from last week reads as a passing test today, and so does
+one from an hour ago when today's build stopped before that module. ``only_this_run: true``
+leaves out every file written before the run began (``max_age_minutes`` is the looser
+alternative, for reports a CI job hands over); both are listed as stale.
 """
 
 from __future__ import annotations
@@ -103,16 +105,25 @@ def index(tests: dict[str, Test]) -> dict[str, Test]:
 
 
 def find(
-    root: Path, globs: list[str], max_age_minutes: float | None
+    root: Path, globs: list[str], max_age_minutes: float | None, since: float = 0.0
 ) -> tuple[list[Path], list[str]]:
-    """The report files to read, and the ones left out as stale."""
+    """The report files to read, and the ones left out as stale: older than ``since`` (the run's
+    start, with ``only_this_run``) or than ``max_age_minutes``."""
     files = sorted({p for g in globs for p in root.glob(g) if p.is_file()})
-    if not max_age_minutes:
+    cutoff = since
+    if max_age_minutes:
+        cutoff = max(cutoff, time.time() - float(max_age_minutes) * 60)
+    if not cutoff:
         return files, []
-    cutoff = time.time() - float(max_age_minutes) * 60
     fresh = [p for p in files if p.stat().st_mtime >= cutoff]
     stale = [str(p.relative_to(root)) for p in files if p.stat().st_mtime < cutoff]
     return fresh, stale
+
+
+def _since(ctx: AgentContext) -> float:
+    """With ``only_this_run``, a report written before this run began is not this run's result.
+    A build that stops at its first failing module leaves the others' old reports behind."""
+    return ctx.run_started if ctx.params.get("only_this_run") else 0.0
 
 
 @agent("junit_results")
@@ -121,7 +132,7 @@ def junit_results_agent(ctx: AgentContext) -> AgentResult:
     globs = ctx.params.get("results") or []
     if not globs:
         raise ValueError("junit_results: params.results must list JUnit XML globs")
-    files, stale = find(root, globs, ctx.params.get("max_age_minutes"))
+    files, stale = find(root, globs, ctx.params.get("max_age_minutes"), _since(ctx))
     tests = read(files)
     counts = Counter(t.status for t in tests.values())
     records = [

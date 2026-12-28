@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from qecore.agents import AgentContext, AgentResult, agent
-from qecore.agents.junit import RANK, find, index, read
+from qecore.agents.junit import RANK, _since, find, index, read
 from qecore.model import Defect, Requirement, TestCase, TestResult
 
 CASE_ID = re.compile(r"^([A-Z][A-Z0-9]*)-\d+[A-Z]?$")
@@ -96,9 +96,11 @@ def parse_map(text: str) -> list[dict[str, Any]]:
     return rows
 
 
-def load_evals(root: Path, globs: list[str], max_age: float | None) -> dict[str, Any] | None:
+def load_evals(
+    root: Path, globs: list[str], max_age: float | None, since: float = 0.0
+) -> dict[str, Any] | None:
     """The newest AI eval run: ``{"model": ..., "results": {case_id: status}}``."""
-    files, _ = find(root, globs, max_age)
+    files, _ = find(root, globs, max_age, since)
     runs = []
     for path in files:
         try:
@@ -160,9 +162,10 @@ def coverage_map_agent(ctx: AgentContext) -> AgentResult:
     if not rows:
         raise ValueError(f"coverage_map: no case rows found in {rel}")
     max_age = ctx.params.get("max_age_minutes")
-    files, stale = find(root, ctx.params.get("results") or [], max_age)
+    since = _since(ctx)
+    files, stale = find(root, ctx.params.get("results") or [], max_age, since)
     tests = index(read(files))
-    evals = load_evals(root, ctx.params.get("evals") or [], max_age)
+    evals = load_evals(root, ctx.params.get("evals") or [], max_age, since)
     p1 = set(ctx.params.get("p1") or [])
     mask = ctx.guard.mask
 
@@ -244,12 +247,35 @@ def coverage_map_agent(ctx: AgentContext) -> AgentResult:
             )
         )
 
+    # Tests that prove no case are recorded too, passing or not: a failure there is still a
+    # failure, and their history lets root cause tell when one started failing.
+    named = {n for r in rows for n in r["proofs"]}
+    seen: set[int] = set()
+    for test in tests.values():
+        if id(test) in seen or test.keys & named:
+            continue
+        seen.add(id(test))
+        counts["unmapped"] += test.status in ("failed", "flaky")
+        results.append(
+            TestResult(
+                test_id=test.name,
+                status=test.status,
+                project="junit, in no case of the map",
+                message=mask(test.message[:300]),
+            )
+        )
+
     total = len(rows)
     summary = (
         f"{total} cases in {len(requirements)} areas: {counts['passed']} proven passing, "
         f"{counts['unexpected']} failing, {counts['known']} known failures, "
         f"{counts['untested']} with no test, {counts['not_run']} whose tests did not run"
     )
+    if counts["unmapped"]:
+        n = counts["unmapped"]
+        summary += (
+            f"; {n} failing test{'s' if n != 1 else ''} that prove{'s' if n == 1 else ''} no case"
+        )
     if stale:
         summary += f"; {len(stale)} stale reports left out"
     return AgentResult(
@@ -266,7 +292,7 @@ def coverage_map_agent(ctx: AgentContext) -> AgentResult:
             "cases_not_automated": float(counts["untested"]),
             "cases_not_run": float(counts["not_run"]),
             "known_defects": float(counts["known"]),
-            "unexpected_failures": float(counts["unexpected"]),
+            "unexpected_failures": float(counts["unexpected"] + counts["unmapped"]),
             "cases_only_on_stand_in_model": float(counts["stand_in"]),
         },
         records=[*requirements.values(), *cases, *results, *defects],
