@@ -297,11 +297,11 @@ def test_dashboard_checks_the_role_holder_and_shows_the_ledger(tmp_path, store, 
             {
                 "name": "test-design",
                 "agent": "test_designer",
-                "params": {"author": "sam@x.org"},
+                "params": {"author": "sam@example.com"},
                 "review": {"kind": "design", "risk": "high"},
             }
         ],
-        {"team": {"qa_lead": ["ana@x.org"], "security_lead": ["group:security"]}},
+        {"team": {"qa_lead": ["ana@example.com"], "security_lead": ["group:security"]}},
     )
     client = TestClient(
         create_app(store, folder, orch, background=False, auth=AuthConfig("proxy", secret))
@@ -314,29 +314,31 @@ def test_dashboard_checks_the_role_holder_and_shows_the_ledger(tmp_path, store, 
             "X-Forwarded-Groups": groups,
         }
 
-    run_id = client.post("/api/runs", json={"pipeline": path.name}, headers=who("ana@x.org"))
+    run_id = client.post("/api/runs", json={"pipeline": path.name}, headers=who("ana@example.com"))
     run_id = run_id.json()["run_id"]
-    queue = client.get("/api/approvals", headers=who("ana@x.org")).json()
+    queue = client.get("/api/approvals", headers=who("ana@example.com")).json()
     assert queue[0]["waiting_for"] == ["qa_lead", "security_lead"]
     url = f"/api/runs/{run_id}/approvals/test-design"
-    assert client.post(url, json={"approve": True}, headers=who("ana@x.org")).status_code == 422
+    assert (
+        client.post(url, json={"approve": True}, headers=who("ana@example.com")).status_code == 422
+    )
     body = {"approve": True, "role": "qa_lead"}
-    assert client.post(url, json=body, headers=who("bo@x.org")).status_code == 403
-    assert client.post(url, json=body, headers=who("ana@x.org")).status_code == 200
+    assert client.post(url, json=body, headers=who("bo@example.com")).status_code == 403
+    assert client.post(url, json=body, headers=who("ana@example.com")).status_code == 200
     # Ana is in the security group too, but one person fills one role per gate.
     sec = {"approve": True, "role": "security_lead"}
-    resp = client.post(url, json=sec, headers=who("ana@x.org", "security"))
+    resp = client.post(url, json=sec, headers=who("ana@example.com", "security"))
     assert resp.status_code == 409 and "one role" in resp.json()["detail"]
-    assert client.post(url, json=sec, headers=who("sam@x.org", "security")).status_code == 409
-    assert client.post(url, json=sec, headers=who("kim@x.org", "security")).status_code == 200
+    assert client.post(url, json=sec, headers=who("sam@example.com", "security")).status_code == 409
+    assert client.post(url, json=sec, headers=who("kim@example.com", "security")).status_code == 200
 
-    detail = client.get(f"/api/runs/{run_id}", headers=who("ana@x.org")).json()
+    detail = client.get(f"/api/runs/{run_id}", headers=who("ana@example.com")).json()
     assert detail["run"]["status"] == "passed"
     assert detail["governance"]["profile"] == "standard"
     stage = detail["ledger"]["stages"][0]
-    assert stage["review"]["decisions"]["security_lead"]["by"] == "kim@x.org"
+    assert stage["review"]["decisions"]["security_lead"]["by"] == "kim@example.com"
     assert (
-        client.get(f"/api/runs/{run_id}/ledger", headers=who("ana@x.org")).json()["totals"][
+        client.get(f"/api/runs/{run_id}/ledger", headers=who("ana@example.com")).json()["totals"][
             "tokens"
         ]
         == 1500
