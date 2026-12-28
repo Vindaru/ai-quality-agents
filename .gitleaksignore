@@ -1,0 +1,3 @@
+# Fake AWS key (AKIA + 16 letters) in Sentinel's unit test fixture, added in 275f803.
+# It was never a real credential; the fixture now builds the key at run time.
+275f8038af6ff143cc542544472c3805834bd5ad:qe-platform/agents/agents.test.ts:aws-access-token:140
