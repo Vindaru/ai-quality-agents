@@ -7,10 +7,12 @@ pack: healthcare
 stages:
   - name: release-shield  # the lines this change adds, checked for security gaps
     agent: release_shield
-    # Two files are left out, and listed as excluded in the output: the shield's own rules,
+    # Some files are left out, and listed as excluded in the output: the shield's own rules,
     # which match themselves, and the AI red team's attack library, which plants
-    # synthetic member IDs and SSNs on purpose as bait.
-    params: {base: origin/main, exclude: [src/qecore/agents/shield.py, redteam/ai-attacks.yaml]}
+    # synthetic member IDs and SSNs on purpose as bait; and the benchmark's sample product,
+    # whose planted problems are there to be found by the benchmark, not by this run.
+    params: {base: origin/main, exclude: [src/qecore/agents/shield.py, redteam/ai-attacks.yaml,
+                                     benchmark/base/*, benchmark/change/*]}
 
   - name: change-impact
     agent: careflow

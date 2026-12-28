@@ -1,0 +1,43 @@
+# The pipeline the benchmark runs on its sample product. Paths are relative to the workspace the
+# benchmark builds (a git repo with the clean commit tagged `base` and the planted change on
+# top), not to this folder.
+name: benchmark
+description: The platform's agents on a sample product with planted problems.
+pack: healthcare
+
+stages:
+  - name: requirements
+    agent: requirements
+    params: {path: requirements}
+    continue_on_failure: true  # a requirement without criteria is a finding, not a stop
+
+  - name: release-shield
+    agent: release_shield
+    params: {repo: ., base: base}
+
+  - name: unit-tests
+    agent: command
+    params:
+      cmd: [python, -m, pytest, product, -p, no:cacheprovider, -o, addopts=, -q,
+            --rootdir, ., --junitxml, reports/pytest.xml]
+      pass_codes: [0, 1]  # failing tests are results for the next stages, not a stop
+      summary: '\d+ (?:passed|failed).*'
+
+  - name: coverage
+    agent: coverage_map
+    params:
+      root: .
+      map: docs/COVERAGE.md
+      results: [reports/*.xml]
+      p1: [REF, CLM]
+      only_this_run: true
+
+  - name: root-cause
+    agent: root_cause
+    params: {repo: ., base: base}
+
+  - name: release-risk
+    agent: release_risk
+
+  - name: release-readiness
+    agent: release_readiness

@@ -25,6 +25,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import ClassVar
 
 from qecore.agents import AgentContext, AgentResult, agent
 from qecore.model import TestResult
@@ -35,6 +36,8 @@ _PARAMS = re.compile(r"\s*(\(.*\))?\s*(\[.*\])?\s*$")
 
 @dataclass
 class Test:
+    __test__: ClassVar[bool] = False  # not a pytest test class
+
     name: str  # the canonical name: Class.method or path.py::test
     status: str
     message: str = ""
@@ -56,9 +59,13 @@ def keys_for(classname: str, name: str) -> tuple[str, set[str]]:
         keys.add(f"{classname}.{method}")
         keys.add(f"{parts[-1]}.{method}")  # Java: the simple class name
         # pytest: the dotted module path, with any trailing parts being classes in the file.
+        # Teams also write the shorter path from inside the package (test_x.py::test_y for
+        # pkg/test_x.py::test_y): every tail of the module path is a key too. ``index`` drops a
+        # key two tests share, so a short name never points at the wrong test.
         for i in range(1, len(parts) + 1):
-            path = "/".join(parts[:i]) + ".py"
-            keys.add("::".join([path, *parts[i:], method]))
+            for j in range(i):
+                path = "/".join(parts[j:i]) + ".py"
+                keys.add("::".join([path, *parts[i:], method]))
     if not parts:
         return method, keys
     if method.startswith("test_") or any(p.startswith("test_") for p in parts):
@@ -101,7 +108,15 @@ def read(paths: list[Path]) -> dict[str, Test]:
 
 
 def index(tests: dict[str, Test]) -> dict[str, Test]:
-    return {key: t for t in tests.values() for key in t.keys | {t.name}}
+    """Every name a test can be written as. A name two tests share is left out (each test's own
+    full name always stays), so an ambiguous proof is "not found", never the wrong test."""
+    owners: dict[str, set[int]] = {}
+    for t in tests.values():
+        for key in t.keys:
+            owners.setdefault(key, set()).add(id(t))
+    out = {key: t for t in tests.values() for key in t.keys if len(owners[key]) == 1}
+    out.update({t.name: t for t in tests.values()})
+    return out
 
 
 def find(

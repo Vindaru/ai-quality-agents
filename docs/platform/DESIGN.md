@@ -3,7 +3,8 @@
 This document describes how the platform works as a QA and security organisation made of
 agents, with people owning every decision.
 
-Status: **step 1 of the build order, the spine, is done** (section 19). The rest is design.
+Status: **steps 1 and 2 of the build order are done**: the spine and the benchmark (section
+19). The rest is design.
 
 ## 0. Positioning
 
@@ -430,8 +431,10 @@ adapters.
 1. **The spine** (done): the new records, governance profiles and review policy, the ledger
    and AgentUsage. Everything else hands work over through these. See "Governance, reviews
    and the ledger" in README.md.
-2. **The benchmark:** the planted-defect system, with the stages that exist today scored from
-   the first day. Its planted bugs also score the evidence packs and the routing.
+2. **The benchmark** (done): the planted-defect system, with the stages that exist today
+   scored from the first day: 9 of 15 planted problems caught, every one the current agents
+   can detect, with no false alarms. Its planted bugs will also score the evidence packs and
+   the routing. See "The benchmark" in README.md.
 3. **Evidence and routing:** evidence packs, failure cards and the PHI scan of evidence; Dev
    Liaison; questions raised by failures.
 4. **Intake and clarification:** Brief and a generic Atlas, with citations, batched questions

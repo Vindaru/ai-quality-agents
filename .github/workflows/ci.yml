@@ -36,6 +36,14 @@ jobs:
       - name: Unit tests
         run: pytest
 
+      - name: Benchmark (planted problems; fails if the platform catches fewer)
+        run: |
+          status=0
+          python -m qecore benchmark --json benchmark-result.json > benchmark.txt || status=$?
+          cat benchmark.txt
+          { echo '### Benchmark'; echo '```'; cat benchmark.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
       - name: Evals (golden sets)
         run: python -m aiq.evals.runner run
 

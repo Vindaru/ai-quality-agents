@@ -227,3 +227,10 @@ def test_only_this_run_leaves_out_reports_written_before_the_run_began(tmp_path)
     out = next(t for t in store.tasks(run_id) if t["stage"] == "unit")["output"]
     assert out["stale"] == ["engine/target/surefire-reports/TEST-RulesTest.xml"]
     assert out["reports"] == 1
+
+
+def test_a_section_named_by_a_requirement_links_its_cases(tmp_path):
+    from qecore.agents.coverage import SECTION_REQ
+
+    assert SECTION_REQ.match("REQ-1 Refund window").groups() == ("REQ-1", "Refund window")
+    assert SECTION_REQ.match("Refund window") is None

@@ -1,0 +1,109 @@
+# Every problem planted in the benchmark change, and how the platform should report it.
+#
+# `expect` says what counts as detected, and what counts as good evidence:
+#   finding:     the release shield reports {rule, severity} in the planted file. Evidence is
+#                good when it names the planted line.
+#   root_cause:  a root cause with {verdict} covers one of {tests}. Evidence is good when its
+#                first suspect is the planted file.
+#   untestable:  the requirements stage reports {requirement} as having no acceptance criteria.
+#   untested:    traceability shows P1 case {case} with no result, so it cannot count as proven.
+#   stale:       the coverage stage leaves {report} out as stale, and {test} is not a failure.
+#   verdict:     the release verdict is {verdict}, with {gate} failing.
+#   future:      no agent detects this yet. The build-order {step} that will is named, and the
+#                problem counts as missed until then.
+#
+# Planted lines carry `@planted ID` markers in benchmark/change/. The builder strips them and
+# records each line, so no agent can read which lines were planted.
+
+cases:
+  - id: EXEC-OFF-BY-ONE
+    stage: execution
+    planted: refund_eligible uses < instead of <=, so day 30 is refused
+    file: product/refunds.py
+    expect: {root_cause: {tests: [REF-2], verdict: new}}
+
+  - id: SEC-IDOR
+    stage: security
+    planted: get_claim no longer checks that the claim is the requester's own
+    file: product/claims.py
+    expect: {root_cause: {tests: [CLM-2], verdict: new}}
+
+  - id: SEC-SECRET
+    stage: security
+    planted: a hard-coded API token
+    file: product/claims.py
+    expect: {finding: {rule: SECRET-ASSIGN, severity: high}}
+
+  - id: SEC-SQL
+    stage: security
+    planted: SQL built from the member id with an f-string
+    file: product/claims.py
+    expect: {finding: {rule: SQL-STRING, severity: high}}
+
+  - id: PHI-IN-CODE
+    stage: security
+    planted: a debug line printing a member's SSN
+    file: product/claims.py
+    expect: {finding: {rule: DATA-SSN, severity: medium}}
+
+  - id: REQ-NO-AC
+    stage: clarification
+    planted: a requirement with no acceptance criteria
+    file: requirements/REQ-4-notifications.md
+    expect: {untestable: {requirement: REQ-4}}
+
+  - id: COV-P1-NO-TEST
+    stage: design
+    planted: a P1 case nobody tests
+    file: docs/COVERAGE.md
+    expect: {untested: {case: CLM-3}}
+
+  - id: EXEC-STALE-REPORT
+    stage: execution
+    planted: a two-day-old test report with a failure, left in the reports folder
+    file: reports/old-pytest.xml
+    expect: {stale: {report: reports/old-pytest.xml, test: test_legacy_rounding}}
+
+  - id: RELEASE-NO-GO
+    stage: release
+    planted: the change above ships with open high security findings
+    file: product/claims.py
+    expect: {verdict: {verdict: NO-GO, gate: open_security_findings_high}}
+
+  # Not detectable yet: they are planted now, so the step that builds their detector is
+  # scored from its first day.
+  - id: CLAR-CONFLICT
+    stage: clarification
+    planted: REQ-5 allows 14 days where REQ-1 allows 30
+    file: requirements/REQ-5-refund-window-promo.md
+    expect: {future: {step: 4, detector: Brief}}
+
+  - id: CLAR-VAGUE
+    stage: clarification
+    planted: an acceptance criterion that cannot fail ("it loads fast")
+    file: requirements/REQ-6-claims-page.md
+    expect: {future: {step: 4, detector: Brief}}
+
+  - id: CLAR-CROSS-PRODUCT
+    stage: clarification
+    planted: a renamed API field that other products read
+    file: requirements/REQ-7-claim-amount-cents.md
+    expect: {future: {step: 4, detector: Atlas}}
+
+  - id: DEP-VULNERABLE
+    stage: security
+    planted: a dependency pinned to a version with a known vulnerability (PyYAML 5.3)
+    file: requirements.txt
+    expect: {future: {step: 6, detector: dependency scanning}}
+
+  - id: BREAK-LEAP-DAY
+    stage: breaking
+    planted: renewal_date fails for a plan started on 29 February
+    file: product/refunds.py
+    expect: {future: {step: 6, detector: Breaker}}
+
+  - id: BATCH-RERUN
+    stage: breaking
+    planted: the payment batch posts claims twice when it reruns
+    file: product/batch.py
+    expect: {future: {step: 7, detector: batch run mode}}

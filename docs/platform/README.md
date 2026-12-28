@@ -18,6 +18,9 @@ The phases below built the platform. The product design that comes next is in
 - **The spine** (step 1 of the design) decides who confirms what: governance profiles,
   reviews by role and risk, sending work back, the requirements baseline, and a ledger of
   every handoff with each agent's tokens, tool calls and progress (see below).
+- **The benchmark** (step 2) scores the platform on a sample product with planted problems:
+  how many it catches, how many false alarms it raises, and whether it points at the right
+  line. CI fails if a change makes it catch fewer (see below).
 - **Phase 6** is the monitor: pipelines on a schedule, alerts when a run is worse than the one
   before it, and trends on the dashboard (see below).
 - **Phase 5** runs a second product, ClaimStream (Java and Python), through the same core with
@@ -376,6 +379,67 @@ python -m qecore approve <run> rules-of-engagement --by "Your Name"
 python -m qecore kill                         # at any time
 ```
 
+## The benchmark
+
+```bash
+python -m qecore benchmark                    # score, and exit 1 if it got worse
+```
+
+```bash
+python -m qecore benchmark --update-baseline  # after an improvement, keep the new scores
+```
+
+`benchmark/` holds a small sample product (refunds, claims, a payment batch) in two versions:
+- `base/` is the clean product;
+- `change/` is a change with problems planted at every stage.
+
+The benchmark builds a throwaway git repository with the clean commit tagged `base`, and runs
+`benchmark/pipeline.yaml` on it, so the platform has a passing history. Then it commits the
+change and runs the pipeline again. It scores that second run against `benchmark/cases.yaml`:
+
+| Score | Meaning |
+|---|---|
+| Detection | Planted problems reported, by stage. Problems no agent can catch yet stay in the count as missed, named with the build step that will catch them |
+| False alarms | Anything reported that nobody planted, in either run. A NO-GO on the clean product counts as one |
+| Evidence | Of the problems detected, how many were pinned to the planted line or file |
+| Cost | Time, tokens and tool calls |
+
+Today:
+- **Caught:** 9 of 15 planted problems: every one the current agents can detect, each pinned
+  to the right place, with no false alarms. They are:
+  - an off-by-one and an access-control hole, both caught as new regressions with the right
+    file as first suspect;
+  - a hard-coded key, SQL built from strings, and an SSN in a debug line;
+  - a requirement with no acceptance criteria;
+  - a P1 case nobody tests;
+  - a stale report from an earlier run;
+  - the NO-GO verdict.
+- **Not caught yet:** the other 6 wait for later steps. A conflict between requirements, a
+  vague criterion and a cross-product API change need the Brief and Atlas agents. A vulnerable
+  dependency, a leap-day bug and a batch job that double-posts on rerun need dependency
+  scanning, the Breaker and the batch run mode.
+
+The planted lines carry `@planted ID` markers in `benchmark/change/`. The builder strips the
+markers and keeps their line numbers for scoring. The commit messages are neutral. Nothing an
+agent can read says what was planted. The made-up API key is generated for each run, so no
+credential-looking string is stored in this repository.
+
+The scores are in `benchmark/baseline.json`. The test suite and CI fail if a change catches
+fewer problems, pins fewer to the right place, or raises more false alarms. A test proves it
+by removing the shield's SQL rule and checking that the benchmark catches the drop.
+
+Building the benchmark found two gaps in the platform, now fixed:
+- **Short proof names:** a coverage map that names a pytest proof by file
+  (`test_refunds.py::test_x`) did not match the report's full path
+  (`product/test_refunds.py::test_x`). Every tail of the path is now a key. A key that two
+  tests share is left out, so a short name never points at the wrong test.
+- **Requirement links:** a coverage map's cases could not trace to written requirements. A
+  section heading that starts with a requirement ID (`## REQ-1 Refund window`) now links its
+  cases to that requirement.
+
+Our own release pipelines leave `benchmark/base` and `benchmark/change` out of the shield, and
+lint leaves them alone: their problems are there to be found by the benchmark.
+
 ## A second product: ClaimStream
 
 ClaimStream decides healthcare claims (Java 21, Spring Boot, Kafka, PostgreSQL) and explains them
@@ -648,5 +712,6 @@ QE_AUTH=proxy QE_AUTH_PROXY_SECRET=... python -m qecore dashboard
 | 3. Analysis | Root causes across runs (new, recurring, flaky, environment, with suspect files), an explained release risk score | done |
 | 4. Red team | AI red team (OWASP LLM Top 10, mutators, canaries) and an AppSec probe (OpenAPI-driven), under rules of engagement: scope, window, sign-off, non-destructive, budget, kill switch, audit | done |
 | 5. Second product | ClaimStream through the same core, with generic JUnit and coverage-map readers and no product adapter | done |
+| Benchmark (design step 2) | A sample product with 15 planted problems; detection, false alarms, evidence and cost scored on every change, with a baseline CI holds | done |
 | Spine (design step 1) | Governance profiles, role reviews with separation of duties, send-back, baselines, the handoff ledger with agent usage and progress | done |
 | 6. Monitor | Scheduled runs (cron and intervals, one run per slot), alerts on change (webhook, masked), trends on the dashboard | done |

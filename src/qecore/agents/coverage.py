@@ -14,9 +14,11 @@ test cases and results it can trace::
         p1: [ELG, DED, ACC, PHI]
 
 The table needs a case id column, a title column, a state column and a proof column (found by
-their headings), under ``## Section`` headings that become the requirements. A proof is a test
-name in backticks (``RuleChainTest.method``, ``test_x.py::test_y``) or ``golden:<case>`` for an
-AI eval case. What a state means:
+their headings), under ``## Section`` headings that become the requirements. A heading that
+starts with a requirement id (``## REQ-1 Refund window``) links its cases to that requirement,
+so they trace to the written requirements; otherwise the case prefix (REF) is the requirement.
+A proof is a test name in backticks (``RuleChainTest.method``, ``test_x.py::test_y``) or
+``golden:<case>`` for an AI eval case. What a state means:
 
 =================  ===========================================================================
 Automated, Partly  the worst result of its proofs that ran; skipped or absent ones prove nothing
@@ -40,6 +42,7 @@ from qecore.agents.junit import RANK, _since, find, index, read
 from qecore.model import Defect, Requirement, TestCase, TestResult
 
 CASE_ID = re.compile(r"^([A-Z][A-Z0-9]*)-\d+[A-Z]?$")
+SECTION_REQ = re.compile(r"^([A-Z][A-Z0-9]*-\d+)\b[\s:.-]*(.*)$")
 PROOF = re.compile(r"`([^`]+)`")
 FAKE_MODEL = re.compile(r"fake|mock|stand-?in|heuristic", re.I)
 
@@ -174,9 +177,12 @@ def coverage_map_agent(ctx: AgentContext) -> AgentResult:
     counts: Counter[str] = Counter()
     unproven: dict[str, str] = {}
     for row in rows:
-        req_id, prio = row["prefix"], "P1" if row["prefix"] in p1 else "P2"
+        linked = SECTION_REQ.match(row["section"])
+        req_id = linked[1] if linked else row["prefix"]
+        title = (linked[2] if linked else "") or row["section"]
+        prio = "P1" if row["prefix"] in p1 or req_id in p1 else "P2"
         requirements.setdefault(
-            req_id, Requirement(id=req_id, title=row["section"], priority=prio, source=rel)
+            req_id, Requirement(id=req_id, title=title, priority=prio, source=rel)
         )
         state = row["state"]
         known, untested = state.startswith("known"), state.startswith("no test")

@@ -7,6 +7,7 @@
     python -m qecore send-back RUN_ID STAGE --by "Your Name" --note "what to change"
         (review gates: add --role qa_lead, security_lead, ... when more than one is open)
     python -m qecore ledger RUN_ID        # each stage's work, usage, review and handoff
+    python -m qecore benchmark [--update-baseline]   # planted problems: how many are caught
     python -m qecore resume RUN_ID
     python -m qecore dashboard            # http://127.0.0.1:8090
     python -m qecore monitor tick         # run what is due, raise alerts (from cron or CI)
@@ -139,6 +140,14 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--role", help="the role you decide as, at a review gate")
     book = sub.add_parser("ledger", help="each stage's work, usage, review and handoff")
     book.add_argument("run_id")
+    bench = sub.add_parser("benchmark", help="score the platform on planted problems")
+    bench.add_argument(
+        "--update-baseline",
+        action="store_true",
+        help="write today's scores to benchmark/baseline.json",
+    )
+    bench.add_argument("--json", type=Path, help="also write the full result here")
+    bench.add_argument("--keep", type=Path, help="build the workspace here and keep it")
     resume = sub.add_parser("resume", help="continue a run (after an approval or a restart)")
     resume.add_argument("run_id")
     kill = sub.add_parser("kill", help="stop every red team engagement now (the kill switch)")
@@ -166,6 +175,11 @@ def main(argv: list[str] | None = None) -> int:
             pull_kill_switch(path, args.by or os.getenv("USER", "cli"))
             print(f"kill switch pulled: {path}. Red team attempts stop before the next request.")
         return 0
+
+    if args.command == "benchmark":
+        from qecore import benchmark
+
+        return benchmark.main(args.update_baseline, args.json, args.keep)
 
     store = _store(args)
     orch = Orchestrator(store)
