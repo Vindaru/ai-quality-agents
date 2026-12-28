@@ -70,11 +70,12 @@ def factors(
             why += f" (first suspect {new[0]['suspects'][0]['file']})"
         out["new_regressions"] = (min(1.0, len(new) / 2), why)
 
-    if shield is not None:
-        high = metrics.get("open_security_findings_high", 0)
-        medium = metrics.get("security_findings_medium", 0)
+    if "open_security_findings_high" in metrics:  # release shield, red team, or both
+        high = metrics["open_security_findings_high"]
+        medium = metrics.get("security_findings_medium", 0) + metrics.get("ai_attacks_succeeded", 0)
         value = 1.0 if high else min(1.0, 0.25 * medium)
         out["security"] = (value, f"{high:g} high and {medium:g} medium security findings")
+    if shield is not None:
         areas = [r["area"].split(":")[0] for r in shield.get("review", [])]
         out["sensitive_areas"] = (
             min(1.0, len(areas) / 4),

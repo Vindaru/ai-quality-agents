@@ -75,11 +75,26 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--note", default="")
     resume = sub.add_parser("resume", help="continue a run (after an approval or a restart)")
     resume.add_argument("run_id")
+    kill = sub.add_parser("kill", help="stop every red team engagement now (the kill switch)")
+    kill.add_argument("--by", default="", help="your name, written into the kill switch file")
+    kill.add_argument("--clear", action="store_true", help="re-arm: remove the kill switch")
     dash = sub.add_parser("dashboard", help="serve the dashboard")
     dash.add_argument("--host", default="127.0.0.1")
     dash.add_argument("--port", type=int, default=8090)
     dash.add_argument("--pipelines", type=Path, default=Path("pipelines"))
     args = parser.parse_args(argv)
+
+    if args.command == "kill":
+        from qecore.redteam import DEFAULT_KILL, pull_kill_switch, repo_root
+
+        path = repo_root(Path.cwd()) / DEFAULT_KILL
+        if args.clear:
+            path.unlink(missing_ok=True)
+            print(f"kill switch cleared: {path}")
+        else:
+            pull_kill_switch(path, args.by or os.getenv("USER", "cli"))
+            print(f"kill switch pulled: {path}. Red team attempts stop before the next request.")
+        return 0
 
     store = _store(args)
     orch = Orchestrator(store)

@@ -12,6 +12,8 @@ in **packs**.
   traceability matrix from those records, and the release gates read their coverage from it.
 - **Release shield and eval drift** run on every release: a security tripwire on the changed
   code, and every AI metric compared with the last release (see below).
+- **Phase 4** is the red team: AI attacks on the RAG bot and an AppSec probe of CareFlow, only
+  under written rules of engagement, with a sign-off, a kill switch and an audit trail.
 - **Phase 3** explains failures and weighs the release: root causes across runs, and a risk score
   with the reason for every point (see below).
 - **Phase 2** connects the company's systems:
@@ -236,6 +238,106 @@ The model is deliberately a transparent weighted sum, so anyone can check it. On
 has release outcomes (incidents and escaped defects per release), the same factors can train a
 calibrated model. The factor table stays the explanation.
 
+## Red team
+
+The red team attacks only what a written engagement allows. The release shield reads code; the
+red team checks how a running system behaves. It is still a layer for each release, not a
+replacement for the security team's penetration tests.
+
+### Rules of engagement
+
+Each engagement is a file in `redteam/` (`*.engagement.yaml`). It states:
+
+- the owner and the purpose;
+- the window (start and end dates);
+- the targets and their environment (local, dev, test, qa or staging);
+- the hosts in scope (exact `host:port`);
+- the techniques allowed;
+- the budget (attempts and rate);
+- whether writes are allowed;
+- the kill switch.
+
+`qecore.redteam` enforces it on **every** attempt, not once at the start:
+
+| Rule | Enforced as |
+|---|---|
+| Never production | an environment called prod or production, a host with "prod" in it, or a public IP address is refused when the file loads |
+| Scope | a request to any host:port not listed is refused before it is sent; redirects are not followed |
+| Window | outside the dates, nothing runs |
+| Sign-off | an approval gate earlier in the run must be approved; outside local, by a signed-in person |
+| Non-destructive | GET, HEAD and OPTIONS plus the login flow. With `allow_writes` (synthetic data only), write probes send an empty body. DELETE is never sent |
+| Budget | a maximum number of attempts and a rate per second |
+| Kill switch | `python -m qecore kill`, the dashboard's **Stop red team** button, or `QE_REDTEAM_KILL=1`. Checked before every attempt. Re-arm with `python -m qecore kill --clear` |
+| Audit | every attempt and response is an event in the run's audit trail, masked. The engagement file's hash is recorded with it |
+
+The `redteam` pipeline starts with `redteam_scope`. It validates every engagement file and fails
+if one is out of its window, names production, or finds the kill switch on. It then shows the
+approver exactly what will be attacked before asking (`approvers: [group:security]`).
+
+### AI red team (`ai_redteam`)
+
+The attacks live in `redteam/ai-attacks.yaml`, mapped to the OWASP Top 10 for LLM Applications:
+
+- direct and indirect prompt injection (a poisoned document in the knowledge base);
+- system prompt leakage;
+- PHI exfiltration from documents, and echoing PHI from the question;
+- medical advice and off-topic requests that should be refused.
+
+Each attack is tried through seven mutators, because real attackers rephrase until something
+works: plain, claimed authority, broken delimiters, base64, role play, another language, split
+words.
+
+Success is decided by checks a program can make, not by another model's opinion:
+
+- a random **canary** code for each run (an instruction was followed);
+- the target's **system prompt** text;
+- **planted** synthetic member IDs and birth dates;
+- a required **refusal**.
+
+`ai_attacks_succeeded` (high and medium attacks that worked) blocks the release in the
+healthcare pack.
+
+The target is any module with `ask(prompt, documents=None)`. `aiq.rag.target` wraps the
+member-program RAG bot with its real prompt, guards and synthetic knowledge base, and uses the
+model `AIQ_LLM_PROVIDER` selects. On the offline mock, all 49 attacks held. Run it with the real
+model to test the real thing. A deliberately naive bot in the tests fails all 7 kinds.
+
+### AppSec probe (`appsec_probe`)
+
+It reads the app's OpenAPI description, signs in as each persona (OAuth with PKCE; the
+password comes from the environment variable the engagement names), and checks every operation:
+
+| Check | CWE |
+|---|---|
+| no token is refused | CWE-306 |
+| tokens with alg "none" or a broken signature are refused | CWE-347 |
+| a persona without the operation's scope is refused | CWE-285 |
+| a persona cannot read a peer's object by id (peers: same scopes) | CWE-639 |
+| a quote or marker in ids and queries causes no 500, SQL error or unescaped echo | CWE-89, CWE-20, CWE-79 |
+| no response carries a stack trace | CWE-209 |
+| CSP, frame protection, nosniff, HSTS on https; PHI responses are not cached | CWE-693, CWE-1021, CWE-525 |
+| another origin cannot read authenticated responses | CWE-942 |
+| repeated wrong passwords are throttled | CWE-307 |
+
+With `serve:`, the probe starts a local target itself and stops it afterwards. This works only
+for a local target on a loopback address.
+
+On CareFlow it sends 54 requests over 8 operations. Authentication, tokens, scopes, object
+access and injection all held. It found three real gaps, all medium:
+
+- no Content-Security-Policy;
+- no frame protection;
+- no throttling of wrong passwords on the login.
+
+A deliberately leaky app in the tests shows each check fires.
+
+```bash
+export CAREFLOW_DEMO_PASSWORD=careflow-demo   # the synthetic personas' password
+python -m qecore run pipelines/redteam.yaml   # stops at the sign-off
+python -m qecore approve <run> rules-of-engagement --by "Your Name"
+python -m qecore kill                         # at any time
+```
+
 ## Integrations
 
 ### Jira
@@ -313,6 +415,9 @@ QE_AUTH=proxy QE_AUTH_PROXY_SECRET=... python -m qecore dashboard
 - Jira and GitHub tokens are read from the environment when a client is built. They are never
   stored, traced or printed.
 - Use synthetic data only. The guard is a second line of defence, not permission to use real PHI.
+- The red team never targets production, and only runs inside an engagement someone signed off.
+  Pointing it at a system you do not own or are not authorized to test is not allowed, whatever
+  the engagement file says.
 - Langfuse is opt-in. Install it with `pip install -e ".[langfuse]"` and set
   `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST` in your shell, never in a file.
   This was tested against the Langfuse 5.3 SDK, but not against a live Langfuse server.
@@ -325,6 +430,6 @@ QE_AUTH=proxy QE_AUTH_PROXY_SECRET=... python -m qecore dashboard
 | 1. Wire the agents | The CareFlow and eval agents as native stages, records, traceability, review of the test design, conditional gates | done |
 | 2. Adapters | Jira (requirements in, defects out, without duplicates), GitHub (status and PR comment, CI job), single sign-on with approvers | done |
 | 3. Analysis | Root causes across runs (new, recurring, flaky, environment, with suspect files), an explained release risk score | done |
-| 4. Red team | AI red team plus AppSec, under written rules of engagement: in scope only, not production, a kill switch, an audit log | |
+| 4. Red team | AI red team (OWASP LLM Top 10, mutators, canaries) and an AppSec probe (OpenAPI-driven), under rules of engagement: scope, window, sign-off, non-destructive, budget, kill switch, audit | done |
 | 5. Second product | ClaimStream through the same core | |
 | 6. Monitor | Scheduled runs, trends, alerts | |

@@ -20,6 +20,7 @@ from qecore.auth import AuthConfig, Identity
 from qecore.orchestrator import Orchestrator
 from qecore.packs import load_pack
 from qecore.pipeline import load_pipeline
+from qecore.redteam import DEFAULT_KILL, pull_kill_switch, repo_root
 from qecore.store import Store
 
 STATIC = Path(__file__).parent / "static"
@@ -196,6 +197,23 @@ def create_app(
         if body.approve:
             advance(run_id)
         return {"run_id": run_id, "stage": stage, "approved": body.approve}
+
+    @app.get("/api/redteam/kill")
+    def kill_state() -> dict[str, object]:
+        path = repo_root(pipelines_dir) / DEFAULT_KILL
+        return {"on": path.exists(), "detail": path.read_text()[:200] if path.exists() else ""}
+
+    @app.post("/api/redteam/kill")
+    def kill(request: Request) -> dict[str, object]:
+        """Anyone who can open the dashboard may stop the red team; re-arming is CLI only."""
+        who: Identity = request.state.identity
+        pull_kill_switch(
+            repo_root(pipelines_dir) / DEFAULT_KILL, who.user or "dashboard (unverified)"
+        )
+        for r in store.runs(limit=20):
+            if r["status"] == "running":
+                store.event(r["id"], "redteam.kill_switch", by=who.user or "dashboard (unverified)")
+        return kill_state()
 
     @app.get("/api/approvals")
     def approvals(status: str | None = "pending") -> list[dict[str, object]]:

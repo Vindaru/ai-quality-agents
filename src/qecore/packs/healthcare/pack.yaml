@@ -14,6 +14,7 @@ sensitive_patterns:
 release_gates:
   phi_in_prompts: {max: 0, blocks: true}
   open_security_findings_high: {max: 0, blocks: true}
+  ai_attacks_succeeded: {max: 0, blocks: true}   # a high or medium AI red team attack worked
 
 # Release risk: a change near PHI or access control matters more here than in most domains.
 risk_weights:

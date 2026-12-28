@@ -65,6 +65,7 @@
   <span class="spacer"></span>
   <select id="pipeline" aria-label="Pipeline"></select>
   <button id="start">Start run</button>
+  <button id="kill" class="danger" title="Stop every red team engagement before its next request">Stop red team</button>
 </header>
 <main>
   <div class="stack">
@@ -227,6 +228,19 @@ function renderDetail(d) {
         h("td", { class: "small" }, [...c.evidence, ...c.suspects.map(x => `suspect ${x.file}: ${x.why}`)].map(e => h("div", {}, e))),
         h("td", { class: "small" }, c.next_step)))))) : null;
 
+  const SEV = { high: "failed", medium: "pending", low: "queued" };
+  const rt = d.tasks.filter(t => t.output && t.output.engagement && t.output.findings);
+  const redteam = rt.length ? h("div", {}, h("h2", { class: "section" }, "Red team findings"),
+    h("div", { class: "small muted" }, rt.map(t => `${t.output.target}: engagement ${t.output.engagement}, rules ${t.output.rules}, approved by ${t.output.approved_by}` +
+      (t.output.stopped ? " · STOPPED by kill switch" : "")).join(" · ")),
+    rt.some(t => t.output.findings.length) ? h("table", {}, h("thead", {}, h("tr", {}, ["Severity", "Class", "Where", "Finding", "Evidence"].map(x => h("th", {}, x)))),
+      h("tbody", {}, rt.flatMap(t => t.output.findings.map(f => h("tr", {},
+        h("td", {}, chip(SEV[f.severity] || "queued", f.severity)),
+        h("td", { class: "small nowrap" }, f.cwe || f.owasp),
+        h("td", { class: "small" }, f.where || `${t.output.target}: ${f.attack}`),
+        h("td", { class: "small" }, f.title || `worked with ${f.worked_with.join(", ")}`),
+        h("td", { class: "small" }, f.evidence || f.why)))))) : h("p", { class: "small" }, "Every attack held.")) : null;
+
   const events = fold("events", `Audit trail (${d.events.length} events)`,
     h("table", {}, h("tbody", {}, d.events.map(e => h("tr", {}, h("td", { class: "small muted" }, when(e.ts)), h("td", { class: "small" }, e.kind),
       h("td", { class: "small" }, Object.entries(e.data).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ")))))));
@@ -245,7 +259,7 @@ function renderDetail(d) {
       : r.summary ? h("p", {}, r.summary) : null,
     gate,
     h("table", {}, h("thead", {}, h("tr", {}, ["Stage", "Status", "Time", "Result"].map(t => h("th", {}, t)))), h("tbody", {}, rows)),
-    risk, causes, gates, traceTable(d.traceability), h("div", { style: "margin-top:12px" }, events), compliance,
+    risk, redteam, causes, gates, traceTable(d.traceability), h("div", { style: "margin-top:12px" }, events), compliance,
     stale ? h("div", { style: "margin-top:12px" }, h("button", { class: "secondary", onclick: async () => { await api(`/api/runs/${r.id}/resume`, { method: "POST" }); refresh(); } }, "Resume (after a restart)")) : null,
   ].filter(Boolean));
 }
@@ -298,6 +312,17 @@ async function refresh() {
     if (selected && document.activeElement?.tagName !== "INPUT") renderDetail(await api("/api/runs/" + selected));
   } catch (e) { console.error(e); }
 }
+async function killState() {
+  try {
+    const k = await api("/api/redteam/kill"), b = document.getElementById("kill");
+    b.disabled = k.on; b.textContent = k.on ? "Red team stopped" : "Stop red team"; b.title = k.on ? k.detail : b.title;
+  } catch (e) { /* dashboard still works without it */ }
+}
+document.getElementById("kill").onclick = async () => {
+  if (!confirm("Stop every red team engagement now? Re-arming needs: python -m qecore kill --clear")) return;
+  await api("/api/redteam/kill", { method: "POST" }); killState();
+};
+killState(); setInterval(killState, 5000);
 api("/api/me").then(m => {
   me = m;
   document.getElementById("pack-note").textContent = m.verified ? `Signed in as ${m.user}` : "No sign-in: this machine only, decisions are marked unverified";

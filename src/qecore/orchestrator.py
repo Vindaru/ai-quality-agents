@@ -260,6 +260,10 @@ class Orchestrator:
                 past_runs=lambda: self.store.recent_runs(
                     pipeline.name, run["started_at"], int(stage.params.get("history", 20))
                 ),
+                approvals=lambda: self.store.approvals(run_id=run_id),
+                event=lambda kind, s=stage.name, **data: self.store.event(
+                    run_id, kind, stage=s, **guard.mask(data)
+                ),
             )
             error = ""
             with tracer.span(

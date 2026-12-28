@@ -39,6 +39,10 @@ class AgentContext:
     history: Callable[[str], list[dict[str, Any]]] = lambda kind: []
     # Earlier finished runs of this pipeline, newest first.
     past_runs: Callable[[], list[dict[str, Any]]] = lambda: []
+    # This run's approvals so far (the red team checks its sign-off here).
+    approvals: Callable[[], list[dict[str, Any]]] = lambda: []
+    # Write an event to the run's audit trail, masked: event("redteam.attempt", target=...).
+    event: Callable[..., None] = lambda kind, **data: None
 
 
 @dataclass
@@ -66,7 +70,8 @@ def agent(name: str) -> Callable[[Agent], Agent]:
 
 
 def get_agent(name: str) -> Agent:
-    from qecore.agents import builtin, careflow, evals, jira, rca, risk, shield  # noqa: F401 - register the agents
+    from qecore.agents import builtin, careflow, evals, jira, rca, risk, shield  # noqa: F401
+    from qecore.redteam import ai, appsec, scope  # noqa: F401 - register the agents
 
     if name not in REGISTRY:
         raise ValueError(f"unknown agent {name!r}; registered: {', '.join(sorted(REGISTRY))}")
