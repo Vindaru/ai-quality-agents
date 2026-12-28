@@ -1,3 +1,8 @@
 # Fake AWS key (AKIA + 16 letters) in Sentinel's unit test fixture, added in 275f803.
 # It was never a real credential; the fixture now builds the key at run time.
 275f8038af6ff143cc542544472c3805834bd5ad:qe-platform/agents/agents.test.ts:aws-access-token:140
+
+# Made-up API key in the release shield's test fixture, added in 6a44d8c and moved in ea67154.
+# It was never a real credential; the fixture now assembles the key at run time.
+6a44d8cdfb71b85ee9ef76604b8c4f1d41be18c9:tests/test_qecore_shield.py:generic-api-key:45
+ea67154189e1df2f29cefb8487df3644052acced:tests/test_qecore_shield.py:generic-api-key:33

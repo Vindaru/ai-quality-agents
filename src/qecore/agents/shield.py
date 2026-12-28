@@ -43,7 +43,7 @@ CODE = (
 TESTS = ("tests/*", "*/tests/*", "*test*", "*spec*", "*fixtures*", "*/golden/*", "*/data/*")
 EXAMPLE_DATA = re.compile(r"@example\.(?:com|org|net)\b|\.(?:test|invalid)\b|\b555-01\d\d\b", re.I)
 PLACEHOLDER = re.compile(
-    r"change.?me|example|dummy|placeholder|your[-_]|xxx|<[^>]+>|\$\{|\{\{", re.I
+    r"change.?me|example|dummy|placeholder|your[-_]|xxx|<[^>]+>|\$\{|\{\{|\{\w+\}", re.I
 )
 
 
