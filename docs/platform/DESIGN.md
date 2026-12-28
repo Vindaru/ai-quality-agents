@@ -4,6 +4,30 @@ Status: **draft for review**. Nothing in this document is built yet unless the l
 says so. It describes how the platform works as a QA and security organisation made of
 agents, with people owning every decision.
 
+## 0. Positioning
+
+Most AI testing tools in 2026 sell **faster tests**: they generate, run and heal tests, and
+some generate cases from Jira (Testsigma, mabl, Functionize, Tricentis, BearQ in Jira, Zephyr
+and Xray agents, and open-source projects such as QuAIA). This product sells **trust and
+evidence**:
+
+> An accountable QA and security team of agents, whose release decisions you can audit.
+
+What sets it apart, none of which we found combined elsewhere:
+- **Roles with owners:** agents act as business, lead and engineer roles, and each has a
+  human owner. Review depth follows risk and the project's governance profile.
+- **Clarification before testing:** sources cited, questions asked once, cross-product
+  impact flagged. Others generate from whatever the ticket says.
+- **QA and security in one flow:** the shield, a threat model, and a red team under rules
+  of engagement.
+- **Honest verdicts:** a gate nobody measured is not a pass, and a stand-in model's answer,
+  a skipped test or a stale report proves nothing. The risk score explains every point.
+- **Evidence:** a handoff ledger, agent cost and usage, and audit packs for regulated work.
+  Healthcare is the first pack.
+
+**Not the focus:** test generation from Jira on its own. Large vendors, Atlassian included,
+already do it, and it is a feature, not a product.
+
 ## 1. Principles
 
 1. **Agents do the work, people own it.** Nothing an agent produces counts until its human
@@ -22,6 +46,13 @@ agents, with people owning every decision.
    handoff is tracked, reviewed and shown on the dashboard.
 7. **The project chooses how strict it is.** Review depth follows the risk of the work and
    the project's governance profile (section 7).
+8. **Integrate, do not rebuild.** Where a good tool exists, the platform drives it and reads
+   its results: promptfoo, garak or PyRIT for AI attacks, OWASP ZAP for DAST, Trivy and
+   pip-audit for dependencies, Xray, Zephyr and TestRail for case libraries, and any runner
+   that writes JUnit. The platform's own value is the layer above: roles, review,
+   traceability, verdicts and evidence. Teams keep their tools.
+9. **Prove it with numbers.** The platform is measured on a benchmark of planted defects
+   (section 12). Every claim made to a customer comes from it.
 
 ## 2. Roles
 
@@ -205,7 +236,46 @@ cost, and the open questions and flags.
 - **Audit:** every review, override and sign-off is an event. Overrides and disagreements
   are kept, never erased.
 
-## 11. What exists and what is new
+## 11. Integrations
+
+Each integration is an adapter: a reader that turns a tool's output into records, a driver
+that runs the tool inside the platform's guardrails, or both.
+
+| Area | Tools | Adapter |
+|---|---|---|
+| Requirements | Jira, Azure DevOps, GitHub Issues, Confluence, documents | Reader |
+| Case libraries | Xray, Zephyr, TestRail | Reader and sync |
+| Test results | JUnit XML (any runner), Playwright, Testsigma, mabl | Reader |
+| AI attacks | promptfoo, garak, PyRIT | Driver under rules of engagement, reader |
+| AppSec | OWASP ZAP, Semgrep, CodeQL (SARIF) | Driver or reader |
+| Dependencies and containers | pip-audit, npm audit, Trivy, Checkov, CycloneDX SBOM | Reader |
+| CI and deploy | GitHub, GitLab, Azure Pipelines, Jenkins | Status, comment, gate |
+| Alerts | Slack, Teams, PagerDuty, webhooks | Sender |
+
+## 12. The benchmark
+
+A sample system with planted problems at every stage, kept in the repository and run on every
+change to the platform:
+
+| Stage | Planted problem |
+|---|---|
+| Clarification | A vague requirement, two that contradict, one that changes an endpoint other products use |
+| Design | An acceptance criterion with no case |
+| Execution | An off-by-one, a flaky test, a stale report |
+| Security | A leaked secret, a vulnerable dependency, an IDOR, a working prompt injection |
+| AI quality | An eval regression, a PHI leak in an answer |
+| Release | A known defect shipped without a risk acceptance |
+
+It reports:
+- **detection rate:** planted problems caught, by stage;
+- **false alarms:** problems reported that are not there;
+- **evidence quality:** whether it named the right test, file and fix;
+- **cost:** tokens, money and time per run.
+
+A change to the platform must not lower the detection rate. These numbers, not vendor-style
+claims, are what the product shows a customer.
+
+## 13. What exists and what is new
 
 | Area | Exists | New |
 |---|---|---|
@@ -222,18 +292,29 @@ cost, and the open questions and flags.
 | Handoff | Herald report (CareFlow) | Herald documents for stakeholders and UAT |
 | Tracking | Events, traces, dashboard | Ledger, AgentUsage, review queues |
 
-## 12. Proposed build order
+## 14. Proposed build order
+
+The parts that set the product apart come first. Commodity parts come later, through
+adapters.
 
 1. **The spine:** the new records, governance profiles and review policy, the ledger and
    AgentUsage. Everything else hands work over through these.
-2. **Intake and clarification:** Brief and a generic Atlas, with citations, batched questions,
+2. **The benchmark:** the planted-defect system, with the stages that exist today scored from
+   the first day.
+3. **Intake and clarification:** Brief and a generic Atlas, with citations, batched questions,
    flags and the baseline.
-3. **Planning:** Compass and Aegis, estimates and staffing.
-4. **Design and engineering:** generic Scribe and Forge, maker and checker, UAT cases.
-5. **Dashboard:** ledger view, per-agent usage and progress, review queues.
-6. **Handoff:** Herald's documents and the stakeholder sign-off.
+4. **Dashboard:** the ledger view, per-agent usage and progress, and review queues.
+5. **Security in the flow:** Aegis (threat model, rules of engagement), adapters for promptfoo
+   or garak and ZAP, and risk acceptance.
+6. **Planning:** Compass, estimates and staffing.
+7. **Design and engineering:** generic Scribe and Forge, maker and checker, UAT cases.
+8. **Handoff:** Herald's documents and the stakeholder sign-off, plus the audit pack.
 
-## 13. Assumptions to confirm
+**The demo**, once steps 1 to 5 exist: a healthcare release from requirements to sign-off.
+The platform asks the right questions, catches a hidden off-by-one and a PHI risk, shows what
+each agent did and cost, and produces the audit pack.
+
+## 15. Assumptions to confirm
 
 1. "No manager" means the manager is not in the per-stage chain. The manager joins only the
    release gate, and only in the `strict` and `regulated` profiles.
