@@ -21,10 +21,12 @@
   button.secondary { background: #fff; color: var(--accent); }
   button.danger { border-color: var(--bad); background: #fff; color: var(--bad); }
   button:disabled { opacity: .5; cursor: default; }
-  main { display: grid; grid-template-columns: 320px 1fr; gap: 16px; padding: 16px 24px; }
+  main { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 16px; padding: 16px 24px; }
+  .scroll { overflow-x: auto; }
+  td:last-child { overflow-wrap: anywhere; }  /* long paths in results wrap, names do not */
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
   .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
-  .stack { display: grid; gap: 16px; align-content: start; }
+  .stack { display: grid; gap: 16px; align-content: start; min-width: 0; }
   .run-item { padding: 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
   .run-item:hover { background: var(--bg); }
   .run-item.active { border-color: var(--accent); background: var(--run-bg); }
@@ -55,6 +57,19 @@
   .empty { color: var(--muted); padding: 8px 0; }
   .bar { height: 6px; background: var(--idle-bg); border-radius: 3px; overflow: hidden; min-width: 60px; }
   .bar > span { display: block; height: 100%; background: var(--ok); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin-top: 8px; }
+  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .tile .name { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile .value { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .delta { font-size: 12px; color: var(--muted); margin-left: 6px; }
+  .tile svg { display: block; width: 100%; height: 44px; margin-top: 4px; overflow: visible; }
+  .tile svg .hit { fill: transparent; cursor: pointer; }
+  .tile svg .hit:hover + .dot, .tile svg .dot.on { r: 4; }
+  .strip { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 6px; }
+  .strip .chip { cursor: pointer; padding: 1px 6px; font-size: 11px; }
+  .strip .chip.on { outline: 2px solid var(--ink); outline-offset: 1px; }
+  .alert { overflow-wrap: anywhere; padding: 6px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .alert:last-child { border-bottom: 0; }
   @media (max-width: 960px) { main, .grid2 { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -70,6 +85,7 @@
 <main>
   <div class="stack">
     <section class="panel"><h2>Approvals waiting</h2><div id="inbox"></div></section>
+    <section class="panel"><h2>Monitor</h2><div id="monitor"></div></section>
     <section class="panel"><h2>Runs</h2><div id="runs"></div></section>
   </div>
   <div class="stack">
@@ -100,6 +116,7 @@ const api = (path, opts) => fetch(path, opts).then(async r => { if (!r.ok) throw
 const chip = (status, label) => h("span", { class: "chip s-" + status }, label || status.replace("_", " "));
 const verdictChip = v => v ? h("span", { class: "chip v-" + v.replaceAll(" ", "-") }, v) : null;
 const when = t => t ? new Date(t * 1000).toLocaleTimeString() : "";
+const day = t => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const dur = ms => ms == null ? "" : ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " s";
 const since = (a, b) => dur(Math.round(((b || Date.now() / 1000) - a) * 1000));
 let selected = new URLSearchParams(location.hash.slice(1)).get("run");
@@ -164,7 +181,83 @@ function renderAgents(rows) {
     }))));
 }
 
-function renderDetail(d) {
+const SEVERITY = { critical: "failed", warning: "pending", info: "passed" };
+function ago(ts) {
+  const m = Math.round((Date.now() / 1000 - ts) / 60);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
+}
+function until(ts) {
+  const m = Math.round((ts - Date.now() / 1000) / 60);
+  return m < 60 ? `in ${Math.max(m, 0)} min` : m < 1440 ? `in ${Math.round(m / 60)} h` : `in ${Math.round(m / 1440)} d`;
+}
+function renderMonitor(m) {
+  const box = document.getElementById("monitor");
+  const scheds = m.schedules.length ? h("table", {}, h("tbody", {}, m.schedules.map(s => h("tr", {},
+    h("td", {}, h("div", {}, s.name), h("div", { class: "small muted" }, `${s.when} · next ${until(s.next)}`)),
+    h("td", { class: "nowrap", style: "text-align:right" }, s.last_run
+      ? h("span", { style: "cursor:pointer", onclick: () => select(s.last_run.id) }, verdictChip(s.last_run.verdict) || chip(s.last_run.status))
+      : h("span", { class: "small muted" }, "not run yet"))))))
+    : h("div", { class: "empty small" }, m.problem || (m.file ? "No schedules." : "No monitor file: add pipelines/monitor.yaml."));
+  const alerts = m.alerts.length ? m.alerts.slice(0, 8).map(a => h("div", { class: "alert", onclick: () => select(a.run_id) },
+    h("div", {}, chip(SEVERITY[a.severity] || "queued", a.severity), " ", h("span", { class: "small" }, a.title)),
+    h("div", { class: "small muted" }, ago(a.ts) + (a.detail ? " · " + a.detail : ""))))
+    : [h("div", { class: "empty small" }, "No alerts.")];
+  box.replaceChildren(scheds, h("h2", { class: "section" }, "Alerts"), ...alerts);
+}
+
+// Trends: one tile per gate metric, a one-hue sparkline with the gate's bar as a dashed line.
+const SHORT = { GO: "GO", "GO WITH REVIEW": "REVIEW", "NO-GO": "NO-GO" };
+function spark(points, key, max, current) {
+  const ns = "http://www.w3.org/2000/svg", W = 180, H = 40, P = 4;
+  const vals = points.map(p => p.metrics[key]);
+  const known = vals.filter(v => v !== undefined);
+  const hi = Math.max(...known, max ?? -Infinity, 1), lo = Math.min(...known, 0);
+  const x = i => points.length < 2 ? W / 2 : P + i * (W - 2 * P) / (points.length - 1);
+  const y = v => H - P - (v - lo) / (hi - lo || 1) * (H - 2 * P);
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("role", "img"); svg.setAttribute("aria-label", `${key} over the last ${points.length} runs`);
+  const el = (tag, attrs) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); svg.appendChild(e); return e; };
+  if (max !== undefined && max >= lo && max <= hi) el("line", { x1: 0, x2: W, y1: y(max), y2: y(max), stroke: "#c2c2c2", "stroke-width": 1, "stroke-dasharray": "3 3", "vector-effect": "non-scaling-stroke" });
+  const pts = points.map((p, i) => vals[i] === undefined ? null : `${x(i)},${y(vals[i])}`).filter(Boolean);
+  if (pts.length > 1) el("polyline", { points: pts.join(" "), fill: "none", stroke: "var(--accent)", "stroke-width": 2, "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke" });
+  points.forEach((p, i) => {
+    if (vals[i] === undefined) return;
+    const hit = el("circle", { cx: x(i), cy: y(vals[i]), r: 8, class: "hit" });
+    const t = document.createElementNS(ns, "title"); t.textContent = `${day(p.started)}: ${key} = ${vals[i]} (${p.verdict || p.status})`; hit.appendChild(t);
+    hit.addEventListener("click", () => select(p.run));
+    el("circle", { cx: x(i), cy: y(vals[i]), r: p.run === current ? 4 : 2.5, fill: p.run === current ? "var(--accent)" : "#fff", stroke: "var(--accent)", "stroke-width": 1.5, class: "dot" + (p.run === current ? " on" : ""), "vector-effect": "non-scaling-stroke" });
+  });
+  return svg;
+}
+function trendsView(t, current) {
+  if (!t || t.points.length < 2) return null;
+  const keys = [...new Set(["release_risk_score", ...Object.keys(t.gates)])]
+    .filter(k => t.points.filter(p => p.metrics[k] !== undefined).length >= 2);
+  const at = Math.max(0, t.points.findIndex(p => p.run === current));
+  const tiles = keys.slice(0, 12).map(k => {
+    const v = t.points[at].metrics[k], prev = t.points.slice(0, at).reverse().find(p => p.metrics[k] !== undefined);
+    const d = prev && v !== undefined ? v - prev.metrics[k] : null;
+    const gate = t.gates[k], bar = k === "release_risk_score" ? 60 : gate?.max;
+    return h("div", { class: "tile" }, h("div", { class: "name", title: k }, k.replaceAll("_", " ")),
+      h("div", {}, h("span", { class: "value" }, v === undefined ? "–" : +v.toFixed(1)),
+        h("span", { class: "delta" }, d === null ? "" : d === 0 ? "same as last run" : `${d > 0 ? "+" : "−"}${+Math.abs(d).toFixed(1)} since last run`)),
+      spark(t.points, k, bar, current),
+      h("div", { class: "small muted" }, bar !== undefined ? `bar ${bar}${gate && !gate.blocks ? " (review)" : ""}` : ""));
+  });
+  const strip = h("div", { class: "strip" }, t.points.map(p => {
+    const c = chip(p.verdict ? { GO: "passed", "GO WITH REVIEW": "pending", "NO-GO": "failed" }[p.verdict] : p.status, SHORT[p.verdict] || p.status);
+    c.title = `${day(p.started)} · ${p.verdict || p.status}` + (p.failing_gates.length ? ` · failing: ${p.failing_gates.join(", ")}` : "");
+    c.onclick = () => select(p.run); if (p.run === current) c.classList.add("on"); return c;
+  }));
+  const table = fold("trend-table", "Trend table", h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Run", "Verdict", ...keys].map(x => h("th", { class: "small" }, x.replaceAll("_", " "))))),
+    h("tbody", {}, t.points.slice().reverse().map(p => h("tr", {}, h("td", { class: "small nowrap" }, day(p.started)), h("td", {}, verdictChip(p.verdict) || chip(p.status)),
+      ...keys.map(k => h("td", { class: "num small" }, p.metrics[k] === undefined ? "–" : +p.metrics[k].toFixed(1)))))))));
+  return h("div", {}, h("h2", { class: "section" }, `Trends: last ${t.points.length} runs of ${t.pipeline}`), strip,
+    h("div", { class: "tiles" }, tiles), h("div", { style: "margin-top:8px" }, table));
+}
+
+function renderDetail(d, trend) {
   const r = d.run, box = document.getElementById("detail");
   const byStage = {};
   for (const t of d.tasks) (byStage[t.stage] ||= []).push(t);
@@ -218,7 +311,7 @@ function renderDetail(d) {
   })() : null;
 
   const rcaTask = d.tasks.filter(t => t.output && t.output.root_causes).pop();
-  const VERDICT = { new: "failed", recurring: "pending", flaky: "pending", environment: "queued", "no history": "queued" };
+  const VERDICT = { new: "failed", recurring: "pending", known: "pending", flaky: "pending", environment: "queued", "no history": "queued" };
   const causes = rcaTask && rcaTask.output.root_causes.length ? h("div", {}, h("h2", { class: "section" }, "Root causes"),
     h("table", {}, h("thead", {}, h("tr", {}, ["Cause", "Kind", "Tests", "Evidence", "Next step"].map(t => h("th", {}, t)))),
       h("tbody", {}, rcaTask.output.root_causes.map(c => h("tr", {},
@@ -259,7 +352,7 @@ function renderDetail(d) {
       : r.summary ? h("p", {}, r.summary) : null,
     gate,
     h("table", {}, h("thead", {}, h("tr", {}, ["Stage", "Status", "Time", "Result"].map(t => h("th", {}, t)))), h("tbody", {}, rows)),
-    risk, redteam, causes, gates, traceTable(d.traceability), h("div", { style: "margin-top:12px" }, events), compliance,
+    risk, trendsView(trend, r.id), redteam, causes, gates, traceTable(d.traceability), h("div", { style: "margin-top:12px" }, events), compliance,
     stale ? h("div", { style: "margin-top:12px" }, h("button", { class: "secondary", onclick: async () => { await api(`/api/runs/${r.id}/resume`, { method: "POST" }); refresh(); } }, "Resume (after a restart)")) : null,
   ].filter(Boolean));
 }
@@ -306,10 +399,13 @@ function traceTable(t) {
 
 async function refresh() {
   try {
-    const [runs, inbox, agents] = await Promise.all([api("/api/runs"), api("/api/approvals"), api("/api/agents")]);
-    renderRuns(runs); renderInbox(inbox); renderAgents(agents);
+    const [runs, inbox, agents, mon] = await Promise.all([api("/api/runs"), api("/api/approvals"), api("/api/agents"), api("/api/monitor")]);
+    renderRuns(runs); renderInbox(inbox); renderAgents(agents); renderMonitor(mon);
     if (!selected && runs.length) selected = runs[0].id;
-    if (selected && document.activeElement?.tagName !== "INPUT") renderDetail(await api("/api/runs/" + selected));
+    if (selected && document.activeElement?.tagName !== "INPUT") {
+      const d = await api("/api/runs/" + selected);
+      renderDetail(d, await api("/api/trends/" + encodeURIComponent(d.run.pipeline)).catch(() => null));
+    }
   } catch (e) { console.error(e); }
 }
 async function killState() {

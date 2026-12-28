@@ -179,7 +179,11 @@ def analyse(
             for t in tests
         }
         evidence: list[str] = []
-        if any(r["status"] == "flaky" for r in g["results"]) or flips >= 2:
+        known = {d["test_id"] for d in defects if d.get("category") == "known-defect"}
+        if tests and all(t in known for t in tests):
+            verdict = "known"
+            evidence.append("the team records it as wrong today (" + ", ".join(sorted(tests)) + ")")
+        elif any(r["status"] == "flaky" for r in g["results"]) or flips >= 2:
             verdict = "flaky"
             evidence.append(f"result changed {flips} times across recent runs")
         elif ENVIRONMENT.search(messages):
@@ -236,6 +240,8 @@ def _next_step(verdict, found, tracker, since, flips) -> str:
         return f"Started failing with this change. {where} Fix or revert before release."
     if verdict == "recurring":
         return f"Known since {since}{known}; not caused by this change. Track it, don't re-triage."
+    if verdict == "known":
+        return "A known defect, not caused by this change. Fix it, or accept it at sign-off."
     if verdict == "flaky":
         return (
             f"Passes and fails without a fix ({flips} changes). Fix the wait or the test data;"
@@ -282,7 +288,8 @@ def root_cause_agent(ctx: AgentContext) -> AgentResult:
     else:
         parts = [f"{n} {v}" for v, n in sorted(counts.items(), key=lambda kv: -kv[1])]
         summary = f"{failing} failing tests, {len(causes)} root causes: {', '.join(parts)}"
-        top = causes[0]
+        urgent = ["new", "flaky", "environment", "recurring", "no history", "known"]
+        top = min(causes, key=lambda c: urgent.index(c["verdict"]) if c["verdict"] in urgent else 9)
         summary += f". {top['id']}: {top['next_step']}"
     runs = len({h["_run"] for h in history})
     return AgentResult(

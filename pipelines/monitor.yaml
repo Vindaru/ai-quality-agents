@@ -1,0 +1,25 @@
+# The monitor: what runs on a schedule, and where alerts go.
+#   python -m qecore monitor tick    # from cron, a systemd timer or a CI schedule
+#   python -m qecore monitor watch   # or keep it running
+# Times are UTC. A schedule added here is armed at the first tick and first runs at its next
+# slot. Missed slots (the monitor was down) run once on catch-up, with an alert.
+pack: healthcare   # every alert is masked with this pack's PHI patterns before it is sent
+
+schedules:
+  - name: ai-quality-every-6h
+    pipeline: ai-quality-release.yaml
+    every: 6h
+  - name: claimstream-nightly
+    pipeline: claimstream-qe.yaml
+    cron: "17 2 * * *"
+  - name: careflow-weekdays
+    pipeline: careflow-qe.yaml
+    cron: "43 5 * * 1-5"
+
+# Each alert is recorded on its run (the dashboard shows them) and sent to every target here.
+alerts:
+  - webhook: {url_env: QE_ALERT_WEBHOOK}   # Slack-style incoming webhook; set the URL in the env
+
+rules:
+  risk_jump: 15                # alert when release risk rises this many points in one run
+  approval_waiting_hours: 24   # alert when a gate has waited this long for a person

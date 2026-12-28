@@ -244,6 +244,7 @@ class Orchestrator:
                 stage=stage.name,
                 params=stage.params,
                 workdir=pipeline.workdir,
+                run_started=run["started_at"],
                 outputs=dict(outputs),
                 statuses=dict(statuses),
                 pack=pack,

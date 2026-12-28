@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from qecore import traceability
+from qecore import monitor, traceability
 from qecore.auth import AuthConfig, Identity
 from qecore.orchestrator import Orchestrator
 from qecore.packs import load_pack
@@ -73,7 +73,8 @@ def create_app(
             orch.advance(run_id)
 
     def pipeline_files() -> dict[str, Path]:
-        return {p.name: p for p in sorted(pipelines_dir.glob("*.y*ml"))}
+        files = sorted(pipelines_dir.glob("*.y*ml"))
+        return {p.name: p for p in files if p.stem != "monitor"}  # the monitor file is not one
 
     @app.get("/")
     def index() -> FileResponse:
@@ -222,5 +223,27 @@ def create_app(
     @app.get("/api/agents")
     def agents() -> list[dict[str, object]]:
         return store.agent_stats()
+
+    @app.get("/api/monitor")
+    def monitor_view() -> dict[str, object]:
+        """The schedules in the monitor file (if there is one) and the latest alerts."""
+        path = pipelines_dir / "monitor.yaml"
+        rows: list[dict[str, object]] = []
+        problem = ""
+        if path.is_file():
+            try:
+                rows = monitor.schedule_rows(store, monitor.load(path))
+            except (ValueError, OSError) as exc:
+                problem = str(exc)
+        return {
+            "file": path.name if path.is_file() else "",
+            "problem": problem,
+            "schedules": rows,
+            "alerts": store.alerts(30),
+        }
+
+    @app.get("/api/trends/{pipeline}")
+    def trends_view(pipeline: str) -> dict[str, object]:
+        return monitor.trends(store, pipeline)
 
     return app

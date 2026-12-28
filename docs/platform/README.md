@@ -12,6 +12,10 @@ in **packs**.
   traceability matrix from those records, and the release gates read their coverage from it.
 - **Release shield and eval drift** run on every release: a security tripwire on the changed
   code, and every AI metric compared with the last release (see below).
+- **Phase 6** is the monitor: pipelines on a schedule, alerts when a run is worse than the one
+  before it, and trends on the dashboard (see below).
+- **Phase 5** runs a second product, ClaimStream (Java and Python), through the same core with
+  no product-specific code: its JUnit reports, its own coverage map and its eval runs (see below).
 - **Phase 4** is the red team: AI attacks on the RAG bot and an AppSec probe of CareFlow, only
   under written rules of engagement, with a sign-off, a kill switch and an audit trail.
 - **Phase 3** explains failures and weighs the release: root causes across runs, and a risk score
@@ -80,6 +84,8 @@ reports that last one.
 - **`command`** runs an existing tool, such as pytest, the eval gate, Playwright or the CareFlow
   agents, and reads metrics from its output with regexes. The command comes only from the
   pipeline file, as a list of arguments, never through a shell and never from model output.
+  Its summary is the output's last line, or the last line matching `summary:` when the tool
+  ends with noise such as a warning.
 - **`careflow`** runs one CareFlow agent per stage and reads the JSON file it writes. A
   pipeline picks a `step`; the commands themselves are fixed in the adapter. With `run: false`,
   the adapter only reads the files, for example to import a CI job's artifacts.
@@ -95,6 +101,30 @@ reports that last one.
   | `report` | Herald | Herald's own verdict, for comparison |
 
   `env` may set only `CAREFLOW_*`, `QE_PORT` and `CI`.
+- **`junit_results`** reads JUnit XML, which Maven, Gradle, pytest, Jest, Playwright, Go and
+  .NET tools all write, into TestResult records. It is how the platform takes results from a
+  stack it has no adapter for. Each test is indexed under every name a person writes for it
+  (`RuleChainTest.method`, `com.acme.RuleChainTest.method`, `test_x.py::test_y`), and a
+  parameterised test keeps its worst run. With `only_this_run: true`, a report written before
+  the run began is left out and listed as stale, so an old file never reads as today's pass
+  (a build that stops at a failing module leaves the others' old reports behind).
+  `max_age_minutes` is the looser alternative, for reports a CI job hands over.
+- **`coverage_map`** reads a team's own table of test cases (a markdown table under `## Area`
+  headings, with case, title, state and proof columns) and finds each case's proof in the JUnit
+  reports and the latest eval run. Each area becomes a requirement and each case a test case:
+
+  | State | What the platform records |
+  |---|---|
+  | Automated, Partly | the worst result of the proofs that ran; a skipped or missing proof proves nothing |
+  | Live model | the eval result, only from a real model: a stand-in model's pass or fail says nothing about the release |
+  | No test yet | a draft case with no result: `cases_not_automated` |
+  | Known failure | a failed result and a `known-defect`: `known_defects` |
+
+  A failing test that proves no case is still reported (as a result of its own, so root cause
+  sees it) and counted in `unexpected_failures`. A case whose proofs did not run is "not run", which counts against the P1 gate when its area
+  is P1 (`p1:`). Metrics: `unexpected_failures` and `known_defects` (both for review; a P1 case blocks through
+  `p1_tests_failing`),
+  `cases_not_run`, `cases_not_automated`, `cases_only_on_stand_in_model`.
 - **`ai_evals`** runs this repository's AI evals in-process, with the model that
   `AIQ_LLM_PROVIDER` selects, and writes no files (`mode: committed` reads
   `reports/eval_results.json` instead). Each suite becomes a requirement and each threshold a
@@ -127,6 +157,7 @@ Each task records the process that runs it (`host:pid`).
 |---|---|---|---|
 | `pipelines/ai-quality-release.yaml` | Python | unit tests, fresh AI evals, release readiness (approval) | GO WITH REVIEW: 67/67 thresholds traced and passed; only the security gate is unmeasured |
 | `pipelines/careflow-qe.yaml` | Node 22, `npm ci`, Postgres on 5433 | impact, dev gate, test design (approval), spec check, Playwright, triage (approval if heals), report, release readiness (approval) | GO WITH REVIEW: 36 cases across 4 requirements, 73 tests passed |
+| `pipelines/claimstream-qe.yaml` | ClaimStream cloned next to this repo, Java 21, `python3` with the copilot's requirements | shield, engine tests, copilot tests, copilot evals, coverage map, root cause, risk, release readiness (approval) | NO-GO: 89 of 232 cases proven passing, but `p1_tests_failing = 36` (8 known P1 failures, 28 P1 cases whose tests need Docker) |
 | `pipelines/careflow-defect-drill.yaml` | same | test design, Playwright with a planted bug, triage, release readiness | NO-GO: TC-102-01 fails, Medic files a product defect on REQ-102 |
 
 GO WITH REVIEW is the honest verdict until a stage measures every blocking gate. The healthcare
@@ -196,6 +227,7 @@ It turns a pile of failing tests into a few causes, each with its evidence and a
    |---|---|---|
    | new | it passed in the previous run | this change is the first suspect: fix or revert |
    | recurring | it already failed before | known since run X (and its Jira key); not this change |
+   | known | the team records it as wrong today (a known defect in its coverage map) | not this change: fix it or accept it at sign-off |
    | flaky | it passed and failed back and forth | fix the wait or data; quarantine needs a person's OK |
    | environment | the error is about infrastructure | fix the environment and rerun |
 
@@ -338,6 +370,107 @@ python -m qecore approve <run> rules-of-engagement --by "Your Name"
 python -m qecore kill                         # at any time
 ```
 
+## A second product: ClaimStream
+
+ClaimStream decides healthcare claims (Java 21, Spring Boot, Kafka, PostgreSQL) and explains them
+with an AI copilot (Python, LangChain, Claude). It shares no code with CareFlow, and the platform
+needed no ClaimStream adapter: `pipelines/claimstream-qe.yaml` uses only generic agents.
+
+- **Tests** come from the JUnit reports that Maven Surefire and pytest write.
+- **Cases** come from the team's own `docs/TEST_COVERAGE.md`: 232 cases in 17 areas, each with the
+  test that proves it. Areas where a wrong answer costs money or exposes data (eligibility,
+  duplicates, pricing, deductible, access control, PHI) are P1.
+- **AI evals** come from the copilot's own harness, which gates on its baseline. The platform
+  records its run, and only counts an answer as proof when a real model gave it.
+
+What the first run found, on a machine without Docker:
+
+| | Cases |
+|---|---|
+| Proven passing by a test that ran | 89 |
+| Known failures the team recorded (12 defects, 8 of them P1) | 12 |
+| Not run: Testcontainers service tests (no Docker), the running stack, or the live model | 95 |
+| No test yet | 36 |
+
+The verdict is NO-GO on `p1_tests_failing = 36`: eight P1 cases do the wrong thing today (for
+example, a visit in the future is accepted), and 28 P1 cases are proven only by the Spring
+services' tests. On a machine with Docker, drop the `-pl` list in the engine-tests stage and
+those run too. Root cause reads all 12 failures as known defects, not as this change's.
+
+```bash
+python -m qecore run pipelines/claimstream-qe.yaml
+```
+
+## Monitor
+
+`pipelines/monitor.yaml` says what runs when, and where alerts go:
+
+```yaml
+pack: healthcare                        # alerts are masked with its PHI patterns before they leave
+schedules:
+  - {name: ai-quality-every-6h, pipeline: ai-quality-release.yaml, every: 6h}
+  - {name: claimstream-nightly, pipeline: claimstream-qe.yaml, cron: "17 2 * * *"}   # UTC
+alerts:
+  - webhook: {url_env: QE_ALERT_WEBHOOK}  # Slack-style {"text": ...}; the URL lives in the env
+rules: {risk_jump: 15, approval_waiting_hours: 24}
+```
+
+```bash
+python -m qecore monitor tick      # run what is due and check finished runs: from cron or a timer
+```
+
+```bash
+python -m qecore monitor watch     # or keep it running (one tick a minute)
+```
+
+```bash
+python -m qecore monitor trends claimstream-qe
+```
+
+**Schedules.** `cron` takes the five standard fields, in UTC; `every` takes `30m`, `6h` or `1d`
+(5 minutes at least). Each time slot is claimed in the store before its run starts, so two
+monitors never run the same slot. A schedule is armed at the first tick and first runs at its
+next slot. A monitor that was down runs a missed schedule once, not once per missed slot, and
+says how many it missed.
+
+**Alerts** compare each finished run with the pipeline's previous one, so a known problem is
+raised once, not on every run. The monitor checks every run in the store, scheduled or not.
+Runs that ended before the monitor first ran are history, not news.
+
+| Alert | Severity |
+|---|---|
+| The verdict got worse (GO → GO WITH REVIEW → NO-GO), or a first run is NO-GO | critical for NO-GO, else warning |
+| A gate newly fails | critical if it blocks, warning if it is for review |
+| A failing gate got worse (`p1_tests_failing` 36 → 60) | the same |
+| Tests started failing with this change, with the first suspect file | critical |
+| Release risk rose by `risk_jump` points or more | warning |
+| A stage failed to run | warning |
+| A gate has waited `approval_waiting_hours` for a person | warning |
+| A schedule missed slots while the monitor was down | warning |
+| The verdict improved, or failing gates pass again | info |
+
+Every alert is an `alert.raised` event on its run, masked, with a link to the run when
+`QE_DASHBOARD_URL` is set. The dashboard lists the latest alerts next to the schedules. A
+webhook that fails is recorded as `alert.failed` and never stops the monitor. The webhook URL
+must be `https://`, except a local test receiver on 127.0.0.1.
+
+**Trends.** Each run's page shows its pipeline's last 30 runs:
+- a strip of verdicts, one labelled chip per run;
+- a tile per gate metric and the risk score, with the value, the change since the last run,
+  and a sparkline with the gate's bar as a dashed line;
+- the same numbers in a table.
+
+Click any point to open that run.
+
+A drill on ClaimStream checked the whole loop. Four hourly runs went to a local webhook, with
+an off-by-one planted in `CoveragePeriod.java` before the third (coverage ended a day early):
+1. Run 1 raised the first-run NO-GO, in 3 alerts.
+2. Run 2 was the same, so it raised nothing.
+3. Run 3 raised `p1_tests_failing 36 -> 60`, `unexpected_failures = 1`, and "1 test started
+   failing with this change: `MemberTest.coverageEndDateIsInclusive`; first suspect
+   `CoveragePeriod.java`".
+4. Run 4, after the fix, raised "gates pass again".
+
 ## Integrations
 
 ### Jira
@@ -431,5 +564,5 @@ QE_AUTH=proxy QE_AUTH_PROXY_SECRET=... python -m qecore dashboard
 | 2. Adapters | Jira (requirements in, defects out, without duplicates), GitHub (status and PR comment, CI job), single sign-on with approvers | done |
 | 3. Analysis | Root causes across runs (new, recurring, flaky, environment, with suspect files), an explained release risk score | done |
 | 4. Red team | AI red team (OWASP LLM Top 10, mutators, canaries) and an AppSec probe (OpenAPI-driven), under rules of engagement: scope, window, sign-off, non-destructive, budget, kill switch, audit | done |
-| 5. Second product | ClaimStream through the same core | |
-| 6. Monitor | Scheduled runs, trends, alerts | |
+| 5. Second product | ClaimStream through the same core, with generic JUnit and coverage-map readers and no product adapter | done |
+| 6. Monitor | Scheduled runs (cron and intervals, one run per slot), alerts on change (webhook, masked), trends on the dashboard | done |

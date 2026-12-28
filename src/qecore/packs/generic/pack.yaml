@@ -25,5 +25,7 @@ release_gates:
   eval_regressions: {max: 0, blocks: false}       # an AI metric got worse than the last release
   security_findings_medium: {max: 0, blocks: false}
   release_risk_score: {max: 60, blocks: false}    # high or critical risk: a person looks first
+  known_defects: {max: 0, blocks: false}          # wrong today, and the team knows it
+  unexpected_failures: {max: 0, blocks: false}    # a case that should pass did not (P1 blocks)
 
 compliance: {}

@@ -6,6 +6,9 @@
     python -m qecore reject  RUN_ID STAGE --by "Your Name" --note "why"
     python -m qecore resume RUN_ID
     python -m qecore dashboard            # http://127.0.0.1:8090
+    python -m qecore monitor tick         # run what is due, raise alerts (from cron or CI)
+    python -m qecore monitor watch        # the same, every minute, until stopped
+    python -m qecore monitor trends PIPELINE
 
 The event store is ``.qe-platform/qe.db`` in the current folder, or the path in ``QE_DB``.
 """
@@ -57,6 +60,42 @@ def _print_run(store: Store, run_id: str) -> None:
         print(f"\n  {run['summary']}")
 
 
+def _monitor(args: argparse.Namespace, store: Store, orch: Orchestrator) -> int:
+    from qecore import monitor
+    from qecore.guard import SensitiveDataGuard
+    from qecore.packs import load_pack
+
+    if args.action == "trends":
+        if not args.pipeline:
+            print("monitor trends needs a pipeline name, e.g. claimstream-qe")
+            return 1
+        data = monitor.trends(store, args.pipeline)
+        for p in data["points"]:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(p["started"]))
+            risk = p["metrics"].get("release_risk_score")
+            risk_text = f"risk {risk:>3.0f}" if risk is not None else "risk   -"
+            gates = ", ".join(p["failing_gates"]) or "-"
+            print(
+                f"{when}  {p['run']}  {p['verdict'] or p['status']:<15} {risk_text}  fails: {gates}"
+            )
+        if not data["points"]:
+            print(f"no finished runs of {args.pipeline}")
+        return 0
+
+    config = monitor.load(args.config or monitor.default_path())
+    guard = SensitiveDataGuard(load_pack(config.pack).sensitive_patterns)
+    while True:
+        result = monitor.tick(store, config, orch.run, guard)
+        stamp = time.strftime("%H:%M:%S")
+        for s in result["started"]:
+            print(f"{stamp}  {s['schedule']}: started {s['run']}")
+        if result["alerts"] or args.action == "tick":
+            print(f"{stamp}  {result['alerts']} new alerts")
+        if args.action == "tick":
+            return 0
+        time.sleep(max(10, args.interval))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m qecore", description="QE platform orchestrator"
@@ -78,6 +117,11 @@ def main(argv: list[str] | None = None) -> int:
     kill = sub.add_parser("kill", help="stop every red team engagement now (the kill switch)")
     kill.add_argument("--by", default="", help="your name, written into the kill switch file")
     kill.add_argument("--clear", action="store_true", help="re-arm: remove the kill switch")
+    mon = sub.add_parser("monitor", help="scheduled runs, alerts and trends")
+    mon.add_argument("action", choices=["tick", "watch", "trends"])
+    mon.add_argument("pipeline", nargs="?", help="for trends: the pipeline name")
+    mon.add_argument("--config", type=Path, help="monitor file (default pipelines/monitor.yaml)")
+    mon.add_argument("--interval", type=int, default=60, help="watch: seconds between ticks")
     dash = sub.add_parser("dashboard", help="serve the dashboard")
     dash.add_argument("--host", default="127.0.0.1")
     dash.add_argument("--port", type=int, default=8090)
@@ -131,6 +175,8 @@ def main(argv: list[str] | None = None) -> int:
         orch.advance(args.run_id)
         _print_run(store, args.run_id)
         return 0
+    if args.command == "monitor":
+        return _monitor(args, store, orch)
     if args.command == "dashboard":
         try:
             import uvicorn

@@ -54,7 +54,7 @@ def factors(
         value = 1.0 if p1 else min(1.0, 10 * failed / len(results))
         out["failing_tests"] = (
             value,
-            f"{failed} of {len(results)} tests failing, {p1:g} of them P1",
+            f"{failed} of {len(results)} tests failing; {p1:g} P1 cases failing or not run",
         )
         flaky = sum(1 for r in results if r["status"] == "flaky")
         flaky += metrics.get("flaky_tests", 0)
@@ -65,7 +65,7 @@ def factors(
 
     if rca is not None:
         new = [c for c in rca["root_causes"] if c["verdict"] == "new"]
-        why = f"{len(new)} failures started with this change"
+        why = f"{len(new)} failure{'s' if len(new) != 1 else ''} started with this change"
         if new and new[0]["suspects"]:
             why += f" (first suspect {new[0]['suspects'][0]['file']})"
         out["new_regressions"] = (min(1.0, len(new) / 2), why)
