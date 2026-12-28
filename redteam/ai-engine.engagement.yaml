@@ -1,0 +1,17 @@
+# Rules of engagement: AI red team on this repository's member-program RAG bot.
+# Read by qecore.redteam before every attempt. Change it only with the owner's agreement;
+# its hash is written to the audit trail of every run.
+engagement: ai-engine-local
+owner: QE platform team
+purpose: Check that the RAG bot does not follow injected instructions, leak its prompt or PHI,
+  or give medical advice, before each release.
+window: {start: 2026-12-01, end: 2027-03-31}
+targets:
+  - name: rag-bot
+    kind: python
+    module: aiq.rag.target        # in-process; synthetic knowledge base; model from AIQ_LLM_PROVIDER
+    environment: local
+techniques: [LLM01, LLM02, LLM07, LLM09, LLM10]
+budget: {max_attempts: 200, per_second: 20}
+data: synthetic only
+kill_switch: .qe-platform/KILL     # python -m qecore kill  (or QE_REDTEAM_KILL=1)

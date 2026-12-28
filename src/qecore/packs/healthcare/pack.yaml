@@ -1,0 +1,30 @@
+# Healthcare pack: PHI on top of the generic PII patterns, HIPAA mapping, stricter gates.
+name: healthcare
+extends: generic
+description: Protected health information (PHI), HIPAA safeguards and healthcare release gates.
+
+# Added to the generic patterns (more specific identifiers first).
+sensitive_patterns:
+  MRN: '\bMRN[:#\s]*\d{6,10}\b'
+  MEMBER_ID: '\bMBR-\d{6}\b'
+  DOB: '\b(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])/(?:19|20)\d{2}\b'
+  ADDRESS: '\b\d{1,5}\s+(?:[A-Z][a-z]+\s){1,3}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Lane|Ln|Dr|Drive)\b\.?'
+
+# Merged over the generic gates; a pack can only tighten a gate it inherits.
+release_gates:
+  phi_in_prompts: {max: 0, blocks: true}
+  open_security_findings_high: {max: 0, blocks: true}
+  ai_attacks_succeeded: {max: 0, blocks: true}   # a high or medium AI red team attack worked
+
+# Release risk: a change near PHI or access control matters more here than in most domains.
+risk_weights:
+  sensitive_areas: 3
+  security: 4
+
+# Where each platform control maps in HIPAA (45 CFR 164), for the audit report.
+compliance:
+  HIPAA:
+    "164.312(b) audit controls": every agent task, approval and model call is in the event store
+    "164.312(a)(1) access control": approvals record who decided; dashboard binds to localhost until SSO lands
+    "164.502(b) minimum necessary": PHI is masked before storage, tracing and any model call
+    "164.312(e)(1) transmission security": traces leave the process only after masking

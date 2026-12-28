@@ -1,0 +1,43 @@
+# Red team: an AI red team on the RAG bot and an AppSec probe of CareFlow, both under written
+# rules of engagement (redteam/*.engagement.yaml). Nothing is sent before a person signs off.
+# Stop at any time with:  python -m qecore kill
+name: redteam
+description: AI and AppSec red team under rules of engagement, after a security sign-off.
+pack: healthcare
+
+stages:
+  - name: rules-of-engagement   # checks both files, shows the scope, then asks for sign-off
+    agent: redteam_scope
+    params:
+      engagements: [../redteam/ai-engine.engagement.yaml, ../redteam/careflow-local.engagement.yaml]
+    approval:
+      prompt: >-
+        Red team sign-off. Targets - the RAG bot in-process and CareFlow on 127.0.0.1:3120,
+        local and synthetic only, within the window and budget in redteam/*.engagement.yaml.
+        Approve to start; python -m qecore kill stops it at any point.
+      approvers: [group:security]
+
+  - name: ai-red-team
+    agent: ai_redteam
+    params:
+      engagement: ../redteam/ai-engine.engagement.yaml
+      target: rag-bot
+    continue_on_failure: true
+
+  - name: appsec-probe
+    agent: appsec_probe
+    params:
+      engagement: ../redteam/careflow-local.engagement.yaml
+      target: careflow
+      serve:                       # start CareFlow for the probe and stop it afterwards
+        cmd: [npx, tsx, app/server/index.ts]
+        cwd: ../qe-platform
+        env: {PORT: "3120", CAREFLOW_BASE_URL: "http://127.0.0.1:3120"}
+        ready: /api/health
+    continue_on_failure: true
+
+  - name: release-risk
+    agent: release_risk
+
+  - name: release-readiness
+    agent: release_readiness

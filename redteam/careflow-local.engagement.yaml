@@ -1,0 +1,30 @@
+# Rules of engagement: AppSec probe of CareFlow running on this machine.
+# Read by qecore.redteam before every request. Change it only with the owner's agreement;
+# its hash is written to the audit trail of every run.
+engagement: careflow-local-appsec
+owner: QE platform team
+purpose: Check authentication, authorization, object access, input handling, headers, CORS and
+  login throttling on each release, against a local build with synthetic data.
+window: {start: 2026-12-01, end: 2027-03-31}
+targets:
+  - name: careflow
+    kind: http
+    base_url: http://127.0.0.1:3120
+    environment: local
+    openapi: ../qe-platform/app/server/openapi.yaml
+    auth:
+      type: oauth_pkce
+      login: /idp/login
+      token: /idp/token
+      client_id: careflow-qa
+      redirect_uri: http://localhost/qa-callback
+      scope: openid profile requests:read requests:write requests:review
+      password_env: CAREFLOW_DEMO_PASSWORD   # the synthetic personas' password, from the shell
+      personas: {member_a: alex.member, member_b: blake.member, reviewer: casey.reviewer}
+allowed_hosts: [127.0.0.1:3120]
+allow_writes: true        # local synthetic data only; write probes send an empty body
+techniques: [authn, token_tampering, authz, object_access, injection_probe, error_leakage,
+             headers, cors, login_rate_limit]
+budget: {max_attempts: 400, per_second: 25}
+data: synthetic only
+kill_switch: .qe-platform/KILL     # python -m qecore kill  (or QE_REDTEAM_KILL=1)

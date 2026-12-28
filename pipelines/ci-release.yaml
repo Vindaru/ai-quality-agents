@@ -1,0 +1,33 @@
+# Runs in GitHub Actions after the quality job (see .github/workflows/ci.yml). It reads the
+# eval results that job produced, applies the release gates, and reports on the pull request.
+name: ci-release
+description: Security tripwire on the change, eval drift against main, then the release gates.
+pack: healthcare
+
+stages:
+  - name: release-shield  # what this change adds that could open a security gap
+    agent: release_shield
+    # The shield's own rules match themselves, so that one file is left out (and listed as
+    # excluded in the output).
+    params: {base: origin/main, exclude: [src/qecore/agents/shield.py]}
+
+  - name: ai-evals
+    agent: ai_evals
+    params:
+      mode: committed          # reports/eval_results.json, written by the quality job
+      baseline: git:origin/main  # better is recorded; worse is a defect for review
+
+  - name: root-cause  # groups failures, compares with earlier runs, points at the change
+    agent: root_cause
+
+  - name: release-risk  # one score, 0-100, with the reason for every point
+    agent: release_risk
+
+  - name: release-readiness
+    agent: release_readiness
+
+notify:
+  # In CI the person who signs off is the pull request's reviewer, so GO WITH REVIEW is posted
+  # as success with the reason in the text. NO-GO is a failure.
+  - github: {review_status: success}
+  - step_summary: {}

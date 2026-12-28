@@ -1,0 +1,163 @@
+"""Command line for the QE platform.
+
+    python -m qecore run pipelines/ai-quality-release.yaml
+    python -m qecore status [RUN_ID]
+    python -m qecore approve RUN_ID STAGE --by "Your Name" [--note "..."]
+    python -m qecore reject  RUN_ID STAGE --by "Your Name" --note "why"
+    python -m qecore resume RUN_ID
+    python -m qecore dashboard            # http://127.0.0.1:8090
+
+The event store is ``.qe-platform/qe.db`` in the current folder, or the path in ``QE_DB``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+from pathlib import Path
+
+from qecore.orchestrator import Orchestrator
+from qecore.store import Store
+
+
+def _store(args: argparse.Namespace) -> Store:
+    return Store(args.db or os.getenv("QE_DB") or ".qe-platform/qe.db")
+
+
+def _print_run(store: Store, run_id: str) -> None:
+    run = store.run(run_id)
+    if run is None:
+        print(f"no run {run_id}")
+        return
+    verdict = f"  verdict {run['verdict']}" if run["verdict"] else ""
+    print(f"\n{run['pipeline']}  {run['id']}  [{run['status']}]{verdict}  pack={run['pack']}")
+    gates = {a["stage"]: a for a in store.approvals(run_id=run_id)}
+    tasks = store.tasks(run_id)
+    last_attempt = {t["stage"]: t["attempt"] for t in tasks}  # tasks are in start order
+    for task in tasks:
+        took = f"{task['duration_ms']:>6} ms" if task["duration_ms"] is not None else "   ..."
+        print(f"  {task['status']:<11} {task['stage']:<20} {took}  {task['summary'] or ''}"[:160])
+        gate = gates.get(task["stage"])
+        if gate and task["attempt"] == last_attempt[task["stage"]]:
+            who = f" by {gate['decided_by']}" if gate["decided_by"] else ""
+            print(
+                f"  {'':<11} └ approval: {gate['status']}{who}  {gate['note'] or gate['prompt']}"[
+                    :160
+                ]
+            )
+    if run["status"] == "waiting_approval":
+        stage = next(a["stage"] for a in store.approvals(run_id=run_id) if a["status"] == "pending")
+        print(
+            "\n  waiting for a person. To continue:\n"
+            f'    python -m qecore approve {run_id} {stage} --by "Your Name"'
+        )
+    elif run["summary"]:
+        print(f"\n  {run['summary']}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m qecore", description="QE platform orchestrator"
+    )
+    parser.add_argument("--db", help="event store path (default .qe-platform/qe.db or $QE_DB)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run", help="start a pipeline and run until a gate or the end")
+    run.add_argument("pipeline", type=Path)
+    status = sub.add_parser("status", help="show a run, or the latest runs")
+    status.add_argument("run_id", nargs="?")
+    for name in ("approve", "reject"):
+        p = sub.add_parser(name, help=f"{name} at an approval gate")
+        p.add_argument("run_id")
+        p.add_argument("stage")
+        p.add_argument("--by", required=True, help="your name, recorded in the audit trail")
+        p.add_argument("--note", default="")
+    resume = sub.add_parser("resume", help="continue a run (after an approval or a restart)")
+    resume.add_argument("run_id")
+    kill = sub.add_parser("kill", help="stop every red team engagement now (the kill switch)")
+    kill.add_argument("--by", default="", help="your name, written into the kill switch file")
+    kill.add_argument("--clear", action="store_true", help="re-arm: remove the kill switch")
+    dash = sub.add_parser("dashboard", help="serve the dashboard")
+    dash.add_argument("--host", default="127.0.0.1")
+    dash.add_argument("--port", type=int, default=8090)
+    dash.add_argument("--pipelines", type=Path, default=Path("pipelines"))
+    args = parser.parse_args(argv)
+
+    if args.command == "kill":
+        from qecore.redteam import DEFAULT_KILL, pull_kill_switch, repo_root
+
+        path = repo_root(Path.cwd()) / DEFAULT_KILL
+        if args.clear:
+            path.unlink(missing_ok=True)
+            print(f"kill switch cleared: {path}")
+        else:
+            pull_kill_switch(path, args.by or os.getenv("USER", "cli"))
+            print(f"kill switch pulled: {path}. Red team attempts stop before the next request.")
+        return 0
+
+    store = _store(args)
+    orch = Orchestrator(store)
+    if args.command == "run":
+        run_id = orch.run(args.pipeline)
+        _print_run(store, run_id)
+        return 0 if store.run(run_id)["status"] in ("passed", "waiting_approval") else 1
+    if args.command == "status":
+        if args.run_id:
+            _print_run(store, args.run_id)
+        else:
+            for r in store.runs(20):
+                print(
+                    f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(r['started_at']))}  "
+                    f"{r['id']}  "
+                    f"{r['status']:<17} {r['verdict'] or '':<15} {r['pipeline']}"
+                )
+        return 0
+    if args.command in ("approve", "reject"):
+        if not orch.decide(
+            args.run_id,
+            args.stage,
+            approve=args.command == "approve",
+            by=f"{args.by.strip()} (cli, unverified)" if args.by.strip() else "",
+            note=args.note,
+        ):
+            print(f"{args.stage} is not waiting for a decision in {args.run_id}")
+            return 1
+        if args.command == "approve":
+            orch.advance(args.run_id)
+        _print_run(store, args.run_id)
+        return 0
+    if args.command == "resume":
+        orch.advance(args.run_id)
+        _print_run(store, args.run_id)
+        return 0
+    if args.command == "dashboard":
+        try:
+            import uvicorn
+        except ImportError:
+            print('The dashboard needs the platform extra: pip install -e ".[platform]"')
+            return 1
+        from qecore.auth import AuthConfig
+        from qecore.dashboard import create_app
+
+        auth = AuthConfig.from_env()
+        if args.host not in ("127.0.0.1", "localhost", "::1") and auth.mode == "none":
+            print("Refusing to serve beyond this machine without sign-in. Put the dashboard")
+            print("behind your login proxy and set QE_AUTH=proxy (see docs/platform/README.md).")
+            return 1
+
+        print(
+            f"QE platform dashboard on http://{args.host}:{args.port}  (event store {store.path})"
+        )
+        uvicorn.run(
+            create_app(store, args.pipelines.resolve(), orch, auth=auth),
+            host=args.host,
+            port=args.port,
+            log_level="warning",
+        )
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

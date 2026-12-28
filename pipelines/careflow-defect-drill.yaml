@@ -1,0 +1,44 @@
+# Drill: CareFlow with a planted product bug (approving a request stores "denied").
+# Shows the path a real defect takes: failing test -> triage -> Jira bug on CARE-102 -> NO-GO.
+# The bug is switched on by CAREFLOW_FAULT for this run's app server only; no code changes.
+name: careflow-defect-drill
+description: Planted product bug. Expect a defect on REQ-102 and a NO-GO.
+pack: healthcare
+
+stages:
+  - name: test-design
+    agent: careflow
+    params: {step: plan}
+
+  - name: run-tests
+    agent: careflow
+    params:
+      step: run
+      env: {CAREFLOW_FAULT: approve-status, QE_PORT: "3110"}  # own server, not a dev one
+
+  - name: triage
+    agent: careflow
+    params: {step: triage}
+
+  - name: defects-preview  # reads Jira only; needs JIRA_* (or the fake Jira)
+    agent: jira_defects
+    params: {project: CARE}
+    approval:
+      when: defects_to_file
+      prompt: File these defects in Jira? (Already open ones just get a comment.)
+
+  - name: file-defects
+    agent: jira_defects
+    params: {project: CARE, mode: file, link_prefix: {REQ: CARE}}
+
+  - name: root-cause  # groups failures, compares with earlier runs, points at the change
+    agent: root_cause
+    params: {base: origin/main}
+
+  - name: release-risk  # one score, 0-100, with the reason for every point
+    agent: release_risk
+
+  - name: release-readiness
+    agent: release_readiness
+    approval:
+      prompt: Release sign-off. Read the release gates and traceability below, then decide.

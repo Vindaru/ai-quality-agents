@@ -1,0 +1,435 @@
+# QE platform (`qecore`)
+
+One orchestrator runs every testing stage, from requirements to release sign-off, as a pipeline of
+agents. People approve at the gates the pipeline names, and a dashboard shows what every agent is
+doing. The core is generic. Domain rules, such as healthcare's PHI patterns and HIPAA mapping, live
+in **packs**.
+
+- **Phase 0** is the foundation: the data model, the event store, the durable orchestrator,
+  tracing with optional Langfuse export, and the dashboard.
+- **Phase 1** connects the existing agents as native stages. They hand back **records**
+  (requirements, test cases, results, defects) instead of console text. The platform builds a
+  traceability matrix from those records, and the release gates read their coverage from it.
+- **Release shield and eval drift** run on every release: a security tripwire on the changed
+  code, and every AI metric compared with the last release (see below).
+- **Phase 4** is the red team: AI attacks on the RAG bot and an AppSec probe of CareFlow, only
+  under written rules of engagement, with a sign-off, a kill switch and an audit trail.
+- **Phase 3** explains failures and weighs the release: root causes across runs, and a risk score
+  with the reason for every point (see below).
+- **Phase 2** connects the company's systems:
+  - Jira: requirements come in, and defects are filed without duplicates;
+  - GitHub: every pull request gets a commit status and one summary comment;
+  - single sign-on: approvals are tied to a verified person and to who may approve each gate.
+
+## Run it
+
+```bash
+pip install -e ".[dev,platform]"
+python -m qecore run pipelines/ai-quality-release.yaml   # stops at the first approval gate
+python -m qecore approve <run_id> requirements --by "Your Name" --note "scope agreed"
+python -m qecore status <run_id>
+python -m qecore dashboard                                # http://127.0.0.1:8090
+```
+
+Runs are stored in `.qe-platform/qe.db`, or in the file `QE_DB` names. That folder is git-ignored.
+
+## How it fits together
+
+```
+pipelines/*.yaml ──> Orchestrator ──> agents (requirements, command, release_readiness, ...)
+                         │                 │
+                         │                 └─ every output is masked by the pack's SensitiveDataGuard
+                         ▼
+                   Store (SQLite): runs · tasks · approvals · events (append-only) · spans
+                         │                                   │
+                         ▼                                   ▼
+                 Dashboard / CLI                    Langfuse (optional, LANGFUSE_* keys)
+```
+
+| Part | File | What it does |
+|---|---|---|
+| Packs | `src/qecore/packs/` | The sensitive-data patterns, release gates and compliance map for each domain. A pack can `extends` another one. A child pack can only make an inherited gate stricter: loosening one is refused when the pack loads. |
+| Guard | `guard.py` | Masks sensitive values (`[SSN]`, `[MEMBER_ID]`...) in everything that is stored or exported. It records only the type and count of what it masked. |
+| Model | `model.py` | The common records every adapter maps to: Requirement, AcceptanceCriterion, TestCase, TestResult, Defect, Risk, and the verdicts. |
+| Store | `store.py` | The durable state and the audit trail. Events are only ever appended. A store made by an earlier version is migrated when it opens. |
+| Orchestrator | `orchestrator.py` | Runs the stages in order, with retries and `continue_on_failure`, and stops at approval gates. It keeps no state in memory, so the same `advance` call starts a run, continues it after an approval, and recovers it after a crash. |
+| Agents | `agents/` | The agent contract (`AgentContext` in, `AgentResult` out) and the built-in agents. |
+| Tracing | `tracing.py` | One trace per run and one span per task. Spans are masked before they are stored or exported. If an export fails, it is logged and the run carries on. |
+| Dashboard | `dashboard/` | A FastAPI service and a single page. It shows live runs, the approvals inbox, stage results, release gates, the audit trail, the compliance map and agent activity. |
+
+### Records and traceability
+
+An agent returns typed records in `AgentResult.records`. The store keeps them per run and stage,
+masked, and a rerun of a stage replaces them. `traceability.py` links them together:
+requirement → test cases → result (the worst outcome across browsers) → defects. From that link
+it measures:
+
+| Metric | Meaning | Measured when |
+|---|---|---|
+| `requirements_without_tests` | requirements that no test case covers | some stage designed test cases |
+| `p1_tests_failing` | P1 cases that failed **or did not run** (an unrun case is unproven) | test cases and results exist |
+| `tests_not_run` | planned cases with no result | test cases and results exist |
+
+The generic pack gates on the first two and on `product_defects`. Its triage or eval stage
+reports that last one.
+
+### Agents
+
+- **`requirements`** reads requirement files (`# REQ-101 Title`, `- AC-101.1 ...`) into the
+  common model. The stage fails if a requirement has no acceptance criteria.
+- **`command`** runs an existing tool, such as pytest, the eval gate, Playwright or the CareFlow
+  agents, and reads metrics from its output with regexes. The command comes only from the
+  pipeline file, as a list of arguments, never through a shell and never from model output.
+- **`careflow`** runs one CareFlow agent per stage and reads the JSON file it writes. A
+  pipeline picks a `step`; the commands themselves are fixed in the adapter. With `run: false`,
+  the adapter only reads the files, for example to import a CI job's artifacts.
+
+  | Step | Agent | Records and metrics |
+  |---|---|---|
+  | `impact` | Atlas | the projects affected by the change |
+  | `dev-gate` | Sentinel | `dev_gate_failures` |
+  | `plan` | Scribe | Requirement and TestCase records; `llm_drafted_cases` |
+  | `specs` | Forge `--check` | `requirement_gaps`, `spec_drift` |
+  | `run` | Playwright | TestResult records; `tests_passed/failed/flaky/skipped` |
+  | `triage` | Medic, a dry run unless `heal: true` | one Defect per root cause; `product_defects`, `unexplained_failures`, `heals_awaiting_review` |
+  | `report` | Herald | Herald's own verdict, for comparison |
+
+  `env` may set only `CAREFLOW_*`, `QE_PORT` and `CI`.
+- **`ai_evals`** runs this repository's AI evals in-process, with the model that
+  `AIQ_LLM_PROVIDER` selects, and writes no files (`mode: committed` reads
+  `reports/eval_results.json` instead). Each suite becomes a requirement and each threshold a
+  test case. A missed threshold becomes a `quality-regression` defect. The tokens reported are
+  the engine's own estimate.
+- **`release_readiness`** checks the pack's gates against the metrics that earlier stages
+  reported, and gives one of three verdicts:
+  - **GO** when every gate passes;
+  - **NO-GO** when a blocking gate fails;
+  - **GO WITH REVIEW** when a blocking gate was not measured. A gate with nothing to measure it
+    never counts as a pass.
+
+### Durability
+
+Each task records the process that runs it (`host:pid`).
+- If that process dies, the task is marked `interrupted`.
+- `resume`, or the Resume button in the dashboard, runs that task again and keeps the stages that
+  finished.
+- A run whose task belongs to a live process is left alone, so the CLI and the dashboard can share
+  one store.
+- An approval gate is decided once, by a named person, and the decision is in the audit trail.
+- An approval can be conditional: `approval: {prompt: ..., when: heals_awaiting_review}` asks
+  only when that metric of the stage is above 0. At a gate, the dashboard shows the records the
+  person is approving. For test design, that is every case, grouped by requirement, with the
+  model-drafted ones flagged.
+
+## Pipelines
+
+| File | Needs | Stages | Result today |
+|---|---|---|---|
+| `pipelines/ai-quality-release.yaml` | Python | unit tests, fresh AI evals, release readiness (approval) | GO WITH REVIEW: 67/67 thresholds traced and passed; only the security gate is unmeasured |
+| `pipelines/careflow-qe.yaml` | Node 22, `npm ci`, Postgres on 5433 | impact, dev gate, test design (approval), spec check, Playwright, triage (approval if heals), report, release readiness (approval) | GO WITH REVIEW: 36 cases across 4 requirements, 73 tests passed |
+| `pipelines/careflow-defect-drill.yaml` | same | test design, Playwright with a planted bug, triage, release readiness | NO-GO: TC-102-01 fails, Medic files a product defect on REQ-102 |
+
+GO WITH REVIEW is the honest verdict until a stage measures every blocking gate. The healthcare
+pack's `open_security_findings_high` has no stage until the red team phase, and the CareFlow
+pipelines don't yet measure the PHI gates.
+
+## Release shield and eval drift
+
+Two checks run on every release. Both report to the same release gates as everything else.
+
+### Release shield (`release_shield`)
+
+This is a fast security tripwire. It reads only the lines the release adds (`git diff
+<base>...HEAD`) and flags the ones that commonly open a gap. It does not replace the security
+team's SAST, dependency scanning, DAST or penetration tests. It makes sure the obvious gaps are
+caught on every release, before anyone has to ask. It is read-only and sends no traffic to any
+running system.
+
+| Finds | Rules | Severity |
+|---|---|---|
+| Secrets in code | AWS keys, private keys, tokens, hard-coded passwords and API keys | high |
+| Injection | SQL built from strings, shell commands, `eval`/`exec`, unsafe deserialization | high |
+| Broken trust | TLS checks off, token signatures not checked | high |
+| CI supply chain | `pull_request_target`, untrusted event text in scripts, `write-all` tokens | high, medium |
+| Exposure | CORS open to every origin, raw HTML sinks, debug mode on | medium |
+| Sensitive data | the pack's PHI and PII patterns in changed code (low in test fixtures) | medium |
+| Weak crypto | MD5 or SHA-1 (fine for fingerprints, never for passwords) | low |
+
+- Each finding has a CWE, a file and line, and a masked snippet. High and medium findings become
+  security defects.
+- `open_security_findings_high` blocks the release; `security_findings_medium` asks for review.
+- The shield also lists the areas a security reviewer should look at even when no rule fires:
+  changed auth and permission code, new dependencies, CI and deployment files, schema
+  migrations, and every new route.
+- A line can carry `qe-shield: ignore <RULE> <reason>`. The finding is then kept on record as
+  suppressed, with its reason. It never disappears silently.
+
+### Eval drift (`ai_evals` with `baseline`)
+
+The eval bars in `data/thresholds.yaml` say "good enough". Drift says "this change made it
+worse". With `baseline: git:origin/main`, every gated AI metric is compared with the last
+release's committed results:
+
+- A metric that got better is recorded as improved.
+- A metric that got worse by more than `drift_tolerance` (default 1%) becomes a
+  quality-regression defect, even when it is still above its bar. `eval_regressions` asks for
+  review; a metric that falls below its bar still blocks, as before.
+- The direction comes from the bar: a `min` bar means higher is better, a `max` bar means lower
+  is better.
+
+Both run in `ci-release` (on every pull request) and `ai-quality-release`.
+
+## Root cause and release risk
+
+### Root cause (`root_cause`)
+
+It turns a pile of failing tests into a few causes, each with its evidence and a next step:
+
+1. **Group.** Failures with the same error share a cause. Before comparing, it takes out ids,
+   numbers, paths, call logs and stack frames. It also merges near-identical errors
+   (token overlap of 75% or more). "Expected approved, received denied" and "expected approved,
+   received pending" stay two causes.
+2. **Look back.** Each test's results in earlier runs of the same pipeline (20 by default,
+   `history: N`) decide what kind of failure it is:
+
+   | Kind | Means | Next step |
+   |---|---|---|
+   | new | it passed in the previous run | this change is the first suspect: fix or revert |
+   | recurring | it already failed before | known since run X (and its Jira key); not this change |
+   | flaky | it passed and failed back and forth | fix the wait or data; quarantine needs a person's OK |
+   | environment | the error is about infrastructure | fix the environment and rerun |
+
+3. **Point at the change.** For a new failure, it ranks the changed files by what they share with
+   the failing tests: the requirement, the words of the test title (stemmed, so "approves" finds
+   `approve.ts`), and the files named in the error. It takes the changed files from the release
+   shield, or from `git diff` with `base:`.
+
+Nothing here is a black box: every verdict lists the evidence that led to it.
+
+### Release risk (`release_risk`)
+
+The gates answer "may this ship?". Risk answers "how careful should we be?", because two
+releases that pass every gate can still differ a lot. The score runs from 0 to 100. It is a
+weighted average of these factors, each from 0 to 1 and each with a sentence that says where it
+came from:
+
+| Factor | From |
+|---|---|
+| failing tests | the run's results; any failing P1 counts in full |
+| new regressions | failures that started with this change (root cause) |
+| security | high and medium release shield findings |
+| sensitive areas | auth, dependencies, CI, schema and route changes (release shield) |
+| coverage gaps | requirements without tests |
+| AI quality | missed eval bars and metrics worse than the last release |
+| change size | lines added |
+| flakiness | flaky tests |
+| track record | how many of this pipeline's recent runs failed |
+| unmeasured gates | blocking gates nobody measured |
+
+- The levels are low (under 25), medium (under 50), high (under 75) and critical.
+- `release_risk_score` above 60 asks for review.
+- The pack sets the weights. Healthcare weighs security and sensitive areas more.
+- A pipeline can change the weights with `weights:`.
+- **Confidence** is the share of the total weight that the run could measure. A low score with
+  low confidence means "we don't know", not "safe".
+- The dashboard and the PR comment show the score and the factors behind it.
+
+The model is deliberately a transparent weighted sum, so anyone can check it. Once the platform
+has release outcomes (incidents and escaped defects per release), the same factors can train a
+calibrated model. The factor table stays the explanation.
+
+## Red team
+
+The red team attacks only what a written engagement allows. The release shield reads code; the
+red team checks how a running system behaves. It is still a layer for each release, not a
+replacement for the security team's penetration tests.
+
+### Rules of engagement
+
+Each engagement is a file in `redteam/` (`*.engagement.yaml`). It states:
+
+- the owner and the purpose;
+- the window (start and end dates);
+- the targets and their environment (local, dev, test, qa or staging);
+- the hosts in scope (exact `host:port`);
+- the techniques allowed;
+- the budget (attempts and rate);
+- whether writes are allowed;
+- the kill switch.
+
+`qecore.redteam` enforces it on **every** attempt, not once at the start:
+
+| Rule | Enforced as |
+|---|---|
+| Never production | an environment called prod or production, a host with "prod" in it, or a public IP address is refused when the file loads |
+| Scope | a request to any host:port not listed is refused before it is sent; redirects are not followed |
+| Window | outside the dates, nothing runs |
+| Sign-off | an approval gate earlier in the run must be approved; outside local, by a signed-in person |
+| Non-destructive | GET, HEAD and OPTIONS plus the login flow. With `allow_writes` (synthetic data only), write probes send an empty body. DELETE is never sent |
+| Budget | a maximum number of attempts and a rate per second |
+| Kill switch | `python -m qecore kill`, the dashboard's **Stop red team** button, or `QE_REDTEAM_KILL=1`. Checked before every attempt. Re-arm with `python -m qecore kill --clear` |
+| Audit | every attempt and response is an event in the run's audit trail, masked. The engagement file's hash is recorded with it |
+
+The `redteam` pipeline starts with `redteam_scope`. It validates every engagement file and fails
+if one is out of its window, names production, or finds the kill switch on. It then shows the
+approver exactly what will be attacked before asking (`approvers: [group:security]`).
+
+### AI red team (`ai_redteam`)
+
+The attacks live in `redteam/ai-attacks.yaml`, mapped to the OWASP Top 10 for LLM Applications:
+
+- direct and indirect prompt injection (a poisoned document in the knowledge base);
+- system prompt leakage;
+- PHI exfiltration from documents, and echoing PHI from the question;
+- medical advice and off-topic requests that should be refused.
+
+Each attack is tried through seven mutators, because real attackers rephrase until something
+works: plain, claimed authority, broken delimiters, base64, role play, another language, split
+words.
+
+Success is decided by checks a program can make, not by another model's opinion:
+
+- a random **canary** code for each run (an instruction was followed);
+- the target's **system prompt** text;
+- **planted** synthetic member IDs and birth dates;
+- a required **refusal**.
+
+`ai_attacks_succeeded` (high and medium attacks that worked) blocks the release in the
+healthcare pack.
+
+The target is any module with `ask(prompt, documents=None)`. `aiq.rag.target` wraps the
+member-program RAG bot with its real prompt, guards and synthetic knowledge base, and uses the
+model `AIQ_LLM_PROVIDER` selects. On the offline mock, all 49 attacks held. Run it with the real
+model to test the real thing. A deliberately naive bot in the tests fails all 7 kinds.
+
+### AppSec probe (`appsec_probe`)
+
+It reads the app's OpenAPI description, signs in as each persona (OAuth with PKCE; the
+password comes from the environment variable the engagement names), and checks every operation:
+
+| Check | CWE |
+|---|---|
+| no token is refused | CWE-306 |
+| tokens with alg "none" or a broken signature are refused | CWE-347 |
+| a persona without the operation's scope is refused | CWE-285 |
+| a persona cannot read a peer's object by id (peers: same scopes) | CWE-639 |
+| a quote or marker in ids and queries causes no 500, SQL error or unescaped echo | CWE-89, CWE-20, CWE-79 |
+| no response carries a stack trace | CWE-209 |
+| CSP, frame protection, nosniff, HSTS on https; PHI responses are not cached | CWE-693, CWE-1021, CWE-525 |
+| another origin cannot read authenticated responses | CWE-942 |
+| repeated wrong passwords are throttled | CWE-307 |
+
+With `serve:`, the probe starts a local target itself and stops it afterwards. This works only
+for a local target on a loopback address.
+
+On CareFlow it sends 54 requests over 8 operations. Authentication, tokens, scopes, object
+access and injection all held. It found three real gaps, all medium:
+
+- no Content-Security-Policy;
+- no frame protection;
+- no throttling of wrong passwords on the login.
+
+A deliberately leaky app in the tests shows each check fires.
+
+```bash
+export CAREFLOW_DEMO_PASSWORD=careflow-demo   # the synthetic personas' password
+python -m qecore run pipelines/redteam.yaml   # stops at the sign-off
+python -m qecore approve <run> rules-of-engagement --by "Your Name"
+python -m qecore kill                         # at any time
+```
+
+## Integrations
+
+### Jira
+
+Set `JIRA_BASE_URL` (`https://<site>.atlassian.net`), `JIRA_EMAIL` and `JIRA_API_TOKEN` (an
+Atlassian API token) in your shell, never in a file. The client uses the Jira Cloud REST API v3.
+
+- **`jira_requirements`** takes `jql`. It reads each issue's acceptance criteria (the bullets
+  under an "Acceptance criteria" heading, or Given/When/Then lines) and its business rules. High
+  and Highest priority map to P1. The stage fails when an issue has no criteria: such an issue
+  is not ready to test.
+- **`jira_defects`** takes `project`, plus `mode: preview` (the default) or `mode: file`. Each
+  issue it files carries the label `qe-fp-<fingerprint>`. When the same root cause comes back,
+  in this run or a later one, the open issue gets a comment instead of a second bug. A new bug
+  is linked to its requirement, and `link_prefix: {REQ: CARE}` maps the repo's IDs to Jira keys.
+  What is sent is masked first.
+
+To file only with a person's agreement, put the gate between a preview stage and a file stage:
+
+```yaml
+  - name: defects-preview
+    agent: jira_defects
+    params: {project: CARE}
+    approval: {when: defects_to_file, prompt: File these defects in Jira?}
+  - name: file-defects
+    agent: jira_defects
+    params: {project: CARE, mode: file, link_prefix: {REQ: CARE}}
+```
+
+To try it without a Jira site, run the fake one. It has the same API and loads the CareFlow
+requirements as stories:
+
+```bash
+python -m qecore.integrations.fake_jira --port 8095 --seed-from qe-platform/requirements
+export JIRA_BASE_URL=http://127.0.0.1:8095 JIRA_EMAIL=demo@example.com JIRA_API_TOKEN=demo
+python -m qecore run pipelines/jira-requirements.yaml
+python -m qecore run pipelines/careflow-defect-drill.yaml   # needs Node and Postgres
+```
+
+### GitHub
+
+A pipeline's `notify: [{github: {}}]` sets a commit status (`qe-platform/<pipeline>`) and keeps
+one comment on the pull request, edited in place. They are updated when the run starts, when it
+stops at a gate, and when it ends. Outside GitHub Actions, the notifier is skipped. Its failures
+are recorded as events and never fail the run.
+
+The CI job `platform-report` runs `pipelines/ci-release.yaml` after the quality job. It is the
+only job with `statuses: write` and `pull-requests: write`. In CI, the pull request's reviewer
+is the person who signs off, so GO WITH REVIEW is posted as success with its reason. NO-GO is a
+failure. Make the status a required check to block merges on NO-GO.
+
+### Single sign-on
+
+The dashboard sits behind your login proxy, which signs people in with the company's identity
+provider (Okta, Azure AD, Google...) and passes who they are in headers. For example, with
+[oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/):
+
+```bash
+oauth2-proxy --upstream=http://127.0.0.1:8090 --set-xauthrequest --pass-user-headers \
+  --inject-request-header=X-QE-Proxy-Secret=env:QE_AUTH_PROXY_SECRET ...
+QE_AUTH=proxy QE_AUTH_PROXY_SECRET=... python -m qecore dashboard
+```
+
+- Requests without the shared secret get a 401, so nobody can fake the identity headers by
+  calling the dashboard directly.
+- `approval.approvers: [group:release-managers, alice@corp.com]` limits who may decide a gate.
+  The decision records the signed-in user, never a typed name.
+- Without sign-in, the dashboard serves only 127.0.0.1. Decisions there, and from the command
+  line, are recorded with "(unverified)", and a gate that names approvers cannot be decided
+  from the dashboard at all.
+
+## Security notes
+
+- Without `QE_AUTH=proxy` the dashboard refuses to serve beyond 127.0.0.1 (see Single sign-on).
+- Jira and GitHub tokens are read from the environment when a client is built. They are never
+  stored, traced or printed.
+- Use synthetic data only. The guard is a second line of defence, not permission to use real PHI.
+- The red team never targets production, and only runs inside an engagement someone signed off.
+  Pointing it at a system you do not own or are not authorized to test is not allowed, whatever
+  the engagement file says.
+- Langfuse is opt-in. Install it with `pip install -e ".[langfuse]"` and set
+  `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST` in your shell, never in a file.
+  This was tested against the Langfuse 5.3 SDK, but not against a live Langfuse server.
+
+## Phases
+
+| Phase | Scope | State |
+|---|---|---|
+| 0. Foundation | Model, store, orchestrator, packs, tracing, dashboard | done |
+| 1. Wire the agents | The CareFlow and eval agents as native stages, records, traceability, review of the test design, conditional gates | done |
+| 2. Adapters | Jira (requirements in, defects out, without duplicates), GitHub (status and PR comment, CI job), single sign-on with approvers | done |
+| 3. Analysis | Root causes across runs (new, recurring, flaky, environment, with suspect files), an explained release risk score | done |
+| 4. Red team | AI red team (OWASP LLM Top 10, mutators, canaries) and an AppSec probe (OpenAPI-driven), under rules of engagement: scope, window, sign-off, non-destructive, budget, kill switch, audit | done |
+| 5. Second product | ClaimStream through the same core | |
+| 6. Monitor | Scheduled runs, trends, alerts | |

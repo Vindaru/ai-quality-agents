@@ -1,0 +1,56 @@
+# CareFlow: the TypeScript QE agents run by the orchestrator, with their results as records.
+# Needs Node 22, `npm ci` and Postgres on localhost:5433 (`npm run db:up` in qe-platform/).
+name: careflow-qe
+description: Dev lane, test design with human review, Playwright, triage, report and sign-off.
+pack: healthcare
+
+stages:
+  - name: release-shield  # the lines this change adds, checked for security gaps
+    agent: release_shield
+    params: {base: origin/main, exclude: [src/qecore/agents/shield.py]}
+
+  - name: change-impact
+    agent: careflow
+    params: {step: impact, full: true}
+
+  - name: build-gate
+    agent: careflow
+    params: {step: dev-gate}
+
+  - name: test-design
+    agent: careflow
+    params: {step: plan}  # Scribe: requirements -> test cases (rule engine, plus a model if set)
+    approval:
+      prompt: >-
+        Review the test plan below: every requirement should have cases, and any case drafted
+        by a model needs a closer look. Approve to generate and run the tests.
+
+  - name: test-code
+    agent: careflow
+    params: {step: specs}  # Forge --check: the generated specs must match the approved plan
+
+  - name: run-tests
+    agent: careflow
+    params: {step: run}
+
+  - name: triage
+    agent: careflow
+    params: {step: triage}  # dry run: set heal: true to let Medic fix locator drift
+    approval:
+      when: heals_awaiting_review  # asks only when Medic healed something
+      prompt: Medic changed test locators. Review reports/qe/heal.patch before it is kept.
+
+  - name: report
+    agent: careflow
+    params: {step: report}
+
+  - name: root-cause  # groups failures, compares with earlier runs, points at the change
+    agent: root_cause
+
+  - name: release-risk  # one score, 0-100, with the reason for every point
+    agent: release_risk
+
+  - name: release-readiness
+    agent: release_readiness
+    approval:
+      prompt: Release sign-off. Read the release gates and traceability below, then decide.

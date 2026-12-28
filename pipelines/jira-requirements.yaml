@@ -1,0 +1,12 @@
+# Definition of ready: pull the release's stories from Jira and check each one can be tested.
+# Needs JIRA_BASE_URL, JIRA_EMAIL and JIRA_API_TOKEN (or the fake: see docs/platform/README.md).
+name: jira-requirements
+description: Stories in scope from Jira, each with acceptance criteria, agreed by a person.
+pack: healthcare
+
+stages:
+  - name: requirements
+    agent: jira_requirements
+    params: {jql: 'project = CARE AND type = Story'}
+    approval:
+      prompt: Are these the stories in scope for this release?

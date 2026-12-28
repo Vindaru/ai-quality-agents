@@ -1,0 +1,40 @@
+# Release pipeline for this repository's AI quality engine. Runs anywhere Python runs.
+# Paths are relative to this file.
+name: ai-quality-release
+description: Unit tests, a security tripwire on the change, fresh evals with drift, then sign-off.
+pack: healthcare
+
+stages:
+  - name: unit-tests
+    agent: command
+    params:
+      cmd: [python, -m, pytest, -p, no:cacheprovider]
+      cwd: ..
+      metrics:
+        unit_tests_failed: '(\d+) failed'
+        unit_tests_passed: '(\d+) passed'
+    retries: 1
+
+  - name: release-shield
+    agent: release_shield
+    # The lines this release adds, checked for security gaps. The shield's own rules match
+    # themselves, so that one file is left out (and listed as excluded in the output).
+    params: {base: origin/main, exclude: [src/qecore/agents/shield.py]}
+
+  - name: ai-evals
+    agent: ai_evals
+    # A fresh run with the model AIQ_LLM_PROVIDER selects (the offline mock if unset).
+    # Each suite becomes a requirement and each threshold a test case with a result.
+    # Compared with main's committed results: any metric that got worse is reported.
+    params: {mode: fresh, baseline: "git:origin/main"}
+
+  - name: root-cause  # groups failures, compares with earlier runs, points at the change
+    agent: root_cause
+
+  - name: release-risk  # one score, 0-100, with the reason for every point
+    agent: release_risk
+
+  - name: release-readiness
+    agent: release_readiness
+    approval:
+      prompt: Release sign-off. Read the release gates below, then approve to mark this release ready.
