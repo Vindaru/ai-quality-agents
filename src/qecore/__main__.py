@@ -100,7 +100,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command in ("approve", "reject"):
         if not orch.decide(
-            args.run_id, args.stage, approve=args.command == "approve", by=args.by, note=args.note
+            args.run_id,
+            args.stage,
+            approve=args.command == "approve",
+            by=f"{args.by.strip()} (cli, unverified)" if args.by.strip() else "",
+            note=args.note,
         ):
             print(f"{args.stage} is not waiting for a decision in {args.run_id}")
             return 1
@@ -118,13 +122,20 @@ def main(argv: list[str] | None = None) -> int:
         except ImportError:
             print('The dashboard needs the platform extra: pip install -e ".[platform]"')
             return 1
+        from qecore.auth import AuthConfig
         from qecore.dashboard import create_app
+
+        auth = AuthConfig.from_env()
+        if args.host not in ("127.0.0.1", "localhost", "::1") and auth.mode == "none":
+            print("Refusing to serve beyond this machine without sign-in. Put the dashboard")
+            print("behind your login proxy and set QE_AUTH=proxy (see docs/platform/README.md).")
+            return 1
 
         print(
             f"QE platform dashboard on http://{args.host}:{args.port}  (event store {store.path})"
         )
         uvicorn.run(
-            create_app(store, args.pipelines.resolve(), orch),
+            create_app(store, args.pipelines.resolve(), orch, auth=auth),
             host=args.host,
             port=args.port,
             log_level="warning",

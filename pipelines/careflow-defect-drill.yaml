@@ -1,5 +1,5 @@
 # Drill: CareFlow with a planted product bug (approving a request stores "denied").
-# Shows the path a real defect takes: failing test -> triage -> defect on REQ-102 -> NO-GO.
+# Shows the path a real defect takes: failing test -> triage -> Jira bug on CARE-102 -> NO-GO.
 # The bug is switched on by CAREFLOW_FAULT for this run's app server only; no code changes.
 name: careflow-defect-drill
 description: Planted product bug. Expect a defect on REQ-102 and a NO-GO.
@@ -19,6 +19,17 @@ stages:
   - name: triage
     agent: careflow
     params: {step: triage}
+
+  - name: defects-preview  # reads Jira only; needs JIRA_* (or the fake Jira)
+    agent: jira_defects
+    params: {project: CARE}
+    approval:
+      when: defects_to_file
+      prompt: File these defects in Jira? (Already open ones just get a comment.)
+
+  - name: file-defects
+    agent: jira_defects
+    params: {project: CARE, mode: file, link_prefix: {REQ: CARE}}
 
   - name: release-readiness
     agent: release_readiness

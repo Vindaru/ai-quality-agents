@@ -11,11 +11,12 @@ import contextlib
 import threading
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from qecore import traceability
+from qecore.auth import AuthConfig, Identity
 from qecore.orchestrator import Orchestrator
 from qecore.packs import load_pack
 from qecore.pipeline import load_pipeline
@@ -30,7 +31,7 @@ class StartRun(BaseModel):
 
 class Decision(BaseModel):
     approve: bool
-    by: str = Field(min_length=1, max_length=80)
+    by: str = Field("", max_length=80)  # ignored when single sign-on says who it is
     note: str = Field("", max_length=500)
 
 
@@ -40,9 +41,29 @@ def create_app(
     orchestrator: Orchestrator | None = None,
     *,
     background: bool = True,
+    auth: AuthConfig | None = None,
 ) -> FastAPI:
     orch = orchestrator or Orchestrator(store)
+    auth = auth or AuthConfig.from_env()
     app = FastAPI(title="QE platform", docs_url="/api/docs")
+
+    @app.middleware("http")
+    async def sign_in(request: Request, call_next):
+        who = auth.identify({k.lower(): v for k, v in request.headers.items()})
+        if who is None:
+            return JSONResponse({"detail": "sign in through the company login"}, status_code=401)
+        request.state.identity = who
+        return await call_next(request)
+
+    @app.get("/api/me")
+    def me(request: Request) -> dict[str, object]:
+        who: Identity = request.state.identity
+        return {
+            "user": who.user,
+            "groups": sorted(who.groups),
+            "verified": who.verified,
+            "auth": auth.mode,
+        }
 
     def advance(run_id: str) -> None:
         if background:
@@ -70,7 +91,12 @@ def create_app(
                         "pack": p.pack,
                         "description": p.description,
                         "stages": [
-                            {"name": s.name, "agent": s.agent, "approval": bool(s.approval)}
+                            {
+                                "name": s.name,
+                                "agent": s.agent,
+                                "approval": bool(s.approval),
+                                "approvers": s.approval.approvers if s.approval else [],
+                            }
                             for s in p.stages
                         ],
                     }
@@ -102,7 +128,12 @@ def create_app(
         # The file may have changed since the run started; its tasks still show.
         with contextlib.suppress(Exception):
             stages = [
-                {"name": s.name, "agent": s.agent, "approval": bool(s.approval)}
+                {
+                    "name": s.name,
+                    "agent": s.agent,
+                    "approval": bool(s.approval),
+                    "approvers": s.approval.approvers if s.approval else [],
+                }
                 for s in load_pipeline(record["pipeline_path"]).stages
             ]
         return {
@@ -140,8 +171,27 @@ def create_app(
         return {"run_id": run_id}
 
     @app.post("/api/runs/{run_id}/approvals/{stage}")
-    def decide(run_id: str, stage: str, body: Decision) -> dict[str, object]:
-        if not orch.decide(run_id, stage, approve=body.approve, by=body.by, note=body.note):
+    def decide(run_id: str, stage: str, body: Decision, request: Request) -> dict[str, object]:
+        who: Identity = request.state.identity
+        run = store.run(run_id)
+        if run is None:
+            raise HTTPException(404, "no such run")
+        try:
+            gate = load_pipeline(run["pipeline_path"]).stage(stage).approval
+        except (StopIteration, FileNotFoundError):
+            gate = None
+        approvers = gate.approvers if gate else []
+        if who.verified:
+            if not who.may_approve(approvers):
+                raise HTTPException(403, f"{who.user} is not an approver for {stage}")
+            by = who.user
+        elif approvers:
+            raise HTTPException(403, f"{stage} names its approvers, so it needs single sign-on")
+        else:
+            if not body.by.strip():
+                raise HTTPException(422, "type your name: this dashboard has no sign-in")
+            by = f"{body.by.strip()} (unverified)"
+        if not orch.decide(run_id, stage, approve=body.approve, by=by, note=body.note):
             raise HTTPException(409, "this gate is not waiting for a decision")
         if body.approve:
             advance(run_id)

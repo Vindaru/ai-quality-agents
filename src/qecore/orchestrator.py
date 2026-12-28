@@ -9,6 +9,7 @@ wait at a gate for days.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 import threading
@@ -20,6 +21,7 @@ from typing import Any
 from qecore.agents import AgentContext, AgentResult, get_agent
 from qecore.guard import SensitiveDataGuard
 from qecore.model import ApprovalStatus, RunStatus, TaskStatus, record_key, record_kind
+from qecore.notify import notify
 from qecore.packs import Pack, load_pack
 from qecore.pipeline import Pipeline, Stage, load_pipeline
 from qecore.store import Store
@@ -74,6 +76,7 @@ class Orchestrator:
             pack=pipeline.pack,
             stages=len(pipeline.stages),
         )
+        self._notify(run_id, pipeline)
         return run_id
 
     def run(self, pipeline_path: str | Path) -> str:
@@ -94,9 +97,20 @@ class Orchestrator:
             guard = SensitiveDataGuard(pack.sensitive_patterns)
             tracer = Tracer(self.store, guard, self.exporter)
             try:
-                return self._advance(run, pipeline, pack, guard, tracer)
+                status = self._advance(run, pipeline, pack, guard, tracer)
             finally:
                 tracer.flush()
+            if status != RunStatus.RUNNING:  # stopped at a gate, or finished
+                self._notify(run_id, pipeline, guard)
+            return status
+
+    def _notify(
+        self, run_id: str, pipeline: Pipeline, guard: SensitiveDataGuard | None = None
+    ) -> None:
+        if not pipeline.notify:
+            return
+        guard = guard or SensitiveDataGuard(load_pack(pipeline.pack).sensitive_patterns)
+        notify(self.store, run_id, pipeline.notify, guard)
 
     def recover(self, run_id: str | None = None) -> list[str]:
         """Mark tasks whose process has died as interrupted. Returns the runs they belonged to."""
@@ -128,6 +142,9 @@ class Orchestrator:
                 run_id, RunStatus.REJECTED, summary=f"rejected at {stage} by {by.strip()}"
             )
             self.store.event(run_id, "run.finished", status=RunStatus.REJECTED.value)
+            run = self.store.run(run_id)
+            with contextlib.suppress(Exception):  # the pipeline file may have moved since
+                self._notify(run_id, load_pipeline(run["pipeline_path"]))
         else:
             self.store.set_run(
                 run_id, RunStatus.RUNNING, summary=f"approved at {stage}, continuing"

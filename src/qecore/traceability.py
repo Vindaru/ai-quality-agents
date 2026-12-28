@@ -19,7 +19,12 @@ def build(records: Callable[[str], list[dict[str, Any]]]) -> dict[str, Any]:
     requirements = records("requirement")
     cases = records("test_case")
     results = records("test_result")
-    defects = records("defect")
+    # One defect per fingerprint: a later stage's copy (e.g. with its Jira key) wins.
+    merged: dict[str, dict[str, Any]] = {}
+    for d in records("defect"):
+        key = d.get("tracker_key") or merged.get(d["fingerprint"], {}).get("tracker_key", "")
+        merged[d["fingerprint"]] = {**d, "tracker_key": key}
+    defects = list(merged.values())
 
     outcome: dict[str, dict[str, Any]] = {}
     for r in results:

@@ -10,6 +10,10 @@ in **packs**.
 - **Phase 1** connects the existing agents as native stages. They hand back **records**
   (requirements, test cases, results, defects) instead of console text. The platform builds a
   traceability matrix from those records, and the release gates read their coverage from it.
+- **Phase 2** connects the company's systems:
+  - Jira: requirements come in, and defects are filed without duplicates;
+  - GitHub: every pull request gets a commit status and one summary comment;
+  - single sign-on: approvals are tied to a verified person and to who may approve each gate.
 
 ## Run it
 
@@ -123,10 +127,82 @@ GO WITH REVIEW is the honest verdict until a stage measures every blocking gate.
 pack's `open_security_findings_high` has no stage until the red team phase, and the CareFlow
 pipelines don't yet measure the PHI gates.
 
+## Integrations
+
+### Jira
+
+Set `JIRA_BASE_URL` (`https://<site>.atlassian.net`), `JIRA_EMAIL` and `JIRA_API_TOKEN` (an
+Atlassian API token) in your shell, never in a file. The client uses the Jira Cloud REST API v3.
+
+- **`jira_requirements`** takes `jql`. It reads each issue's acceptance criteria (the bullets
+  under an "Acceptance criteria" heading, or Given/When/Then lines) and its business rules. High
+  and Highest priority map to P1. The stage fails when an issue has no criteria: such an issue
+  is not ready to test.
+- **`jira_defects`** takes `project`, plus `mode: preview` (the default) or `mode: file`. Each
+  issue it files carries the label `qe-fp-<fingerprint>`. When the same root cause comes back,
+  in this run or a later one, the open issue gets a comment instead of a second bug. A new bug
+  is linked to its requirement, and `link_prefix: {REQ: CARE}` maps the repo's IDs to Jira keys.
+  What is sent is masked first.
+
+To file only with a person's agreement, put the gate between a preview stage and a file stage:
+
+```yaml
+  - name: defects-preview
+    agent: jira_defects
+    params: {project: CARE}
+    approval: {when: defects_to_file, prompt: File these defects in Jira?}
+  - name: file-defects
+    agent: jira_defects
+    params: {project: CARE, mode: file, link_prefix: {REQ: CARE}}
+```
+
+To try it without a Jira site, run the fake one. It has the same API and loads the CareFlow
+requirements as stories:
+
+```bash
+python -m qecore.integrations.fake_jira --port 8095 --seed-from qe-platform/requirements
+export JIRA_BASE_URL=http://127.0.0.1:8095 JIRA_EMAIL=demo@example.com JIRA_API_TOKEN=demo
+python -m qecore run pipelines/jira-requirements.yaml
+python -m qecore run pipelines/careflow-defect-drill.yaml   # needs Node and Postgres
+```
+
+### GitHub
+
+A pipeline's `notify: [{github: {}}]` sets a commit status (`qe-platform/<pipeline>`) and keeps
+one comment on the pull request, edited in place. They are updated when the run starts, when it
+stops at a gate, and when it ends. Outside GitHub Actions, the notifier is skipped. Its failures
+are recorded as events and never fail the run.
+
+The CI job `platform-report` runs `pipelines/ci-release.yaml` after the quality job. It is the
+only job with `statuses: write` and `pull-requests: write`. In CI, the pull request's reviewer
+is the person who signs off, so GO WITH REVIEW is posted as success with its reason. NO-GO is a
+failure. Make the status a required check to block merges on NO-GO.
+
+### Single sign-on
+
+The dashboard sits behind your login proxy, which signs people in with the company's identity
+provider (Okta, Azure AD, Google...) and passes who they are in headers. For example, with
+[oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/):
+
+```bash
+oauth2-proxy --upstream=http://127.0.0.1:8090 --set-xauthrequest --pass-user-headers \
+  --inject-request-header=X-QE-Proxy-Secret=env:QE_AUTH_PROXY_SECRET ...
+QE_AUTH=proxy QE_AUTH_PROXY_SECRET=... python -m qecore dashboard
+```
+
+- Requests without the shared secret get a 401, so nobody can fake the identity headers by
+  calling the dashboard directly.
+- `approval.approvers: [group:release-managers, alice@corp.com]` limits who may decide a gate.
+  The decision records the signed-in user, never a typed name.
+- Without sign-in, the dashboard serves only 127.0.0.1. Decisions there, and from the command
+  line, are recorded with "(unverified)", and a gate that names approvers cannot be decided
+  from the dashboard at all.
+
 ## Security notes
 
-- The dashboard binds to 127.0.0.1. It has no login: the approver's name is what they type. Put
-  single sign-on in front of it before the dashboard is shared.
+- Without `QE_AUTH=proxy` the dashboard refuses to serve beyond 127.0.0.1 (see Single sign-on).
+- Jira and GitHub tokens are read from the environment when a client is built. They are never
+  stored, traced or printed.
 - Use synthetic data only. The guard is a second line of defence, not permission to use real PHI.
 - Langfuse is opt-in. Install it with `pip install -e ".[langfuse]"` and set
   `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST` in your shell, never in a file.
@@ -138,7 +214,7 @@ pipelines don't yet measure the PHI gates.
 |---|---|---|
 | 0. Foundation | Model, store, orchestrator, packs, tracing, dashboard | done |
 | 1. Wire the agents | The CareFlow and eval agents as native stages, records, traceability, review of the test design, conditional gates | done |
-| 2. Adapters | Jira (requirements in, defects out, with deduplication by fingerprint), GitHub (PR checks), SSO | next |
+| 2. Adapters | Jira (requirements in, defects out, without duplicates), GitHub (status and PR comment, CI job), single sign-on with approvers | done |
 | 3. Analysis | Root-cause clustering across runs, a release risk score | |
 | 4. Red team | AI red team plus AppSec, under written rules of engagement: in scope only, not production, a kill switch, an audit log | |
 | 5. Second product | ClaimStream through the same core | |

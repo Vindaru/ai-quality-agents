@@ -1,0 +1,19 @@
+# Runs in GitHub Actions after the quality job (see .github/workflows/ci.yml). It reads the
+# eval results that job produced, applies the release gates, and reports on the pull request.
+name: ci-release
+description: Release gates on the CI eval run, reported as a commit status and a PR comment.
+pack: healthcare
+
+stages:
+  - name: ai-evals
+    agent: ai_evals
+    params: {mode: committed}  # reports/eval_results.json, written by the quality job
+
+  - name: release-readiness
+    agent: release_readiness
+
+notify:
+  # In CI the person who signs off is the pull request's reviewer, so GO WITH REVIEW is posted
+  # as success with the reason in the text. NO-GO is a failure.
+  - github: {review_status: success}
+  - step_summary: {}

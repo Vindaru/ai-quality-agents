@@ -106,7 +106,9 @@ def ai_evals_agent(ctx: AgentContext) -> AgentResult:
         path = runner.REPORTS / "eval_results.json"
         summary = json.loads(path.read_text(encoding="utf-8"))
         rows, _ = runner.gate(summary["suites"], runner._load("thresholds.yaml", runner.DATA))
-        return to_result(summary["suites"], rows, summary["run"]["model"] + " (committed)")
+        return to_result(
+            summary["suites"], rows, summary["run"]["model"] + " (from reports/eval_results.json)"
+        )
     if mode != "fresh":
         raise ValueError("ai_evals: mode must be fresh or committed")
 

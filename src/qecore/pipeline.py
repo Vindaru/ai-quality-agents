@@ -31,6 +31,8 @@ class Approval(BaseModel):
     prompt: str
     # Ask only when this metric of the stage is above 0, e.g. heals_awaiting_review.
     when: str | None = None
+    # Who may decide, checked when the dashboard has single sign-on: emails or group:<name>.
+    approvers: list[str] = Field(default_factory=list)
 
 
 class Stage(BaseModel):
@@ -49,6 +51,8 @@ class Pipeline(BaseModel):
     description: str = ""
     pack: str = "generic"
     stages: list[Stage]
+    # Systems to tell how the run stands, e.g. [{github: {review_status: pending}}].
+    notify: list[dict[str, dict[str, Any] | None]] = Field(default_factory=list)
     path: Path = Path(".")
 
     @field_validator("stages")
@@ -76,4 +80,12 @@ def load_pipeline(path: str | Path) -> Pipeline:
     load_pack(pipeline.pack)  # fail now, not halfway through a run
     for stage in pipeline.stages:
         get_agent(stage.agent)
+    from qecore.notify import NOTIFIERS
+
+    for entry in pipeline.notify:
+        for name in entry:
+            if name not in NOTIFIERS:
+                raise ValueError(
+                    f"unknown notifier {name!r}; known: {', '.join(sorted(NOTIFIERS))}"
+                )
     return pipeline

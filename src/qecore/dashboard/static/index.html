@@ -116,10 +116,15 @@ document.getElementById("start").onclick = async () => {
 
 function select(id) { selected = id; location.hash = "run=" + id; refresh(); }
 
+let me = { verified: false, user: "", groups: [], auth: "none" };
+const mayApprove = list => !list.length || (me.verified && list.some(e => e.startsWith("group:") ? me.groups.includes(e.slice(6)) : e.toLowerCase() === me.user.toLowerCase()));
+
 async function decide(runId, stage, approve, noteEl, nameEl) {
-  approver = nameEl.value.trim();
-  if (!approver) { nameEl.focus(); return; }
-  localStorage.setItem("approver", approver);
+  if (!me.verified) {
+    approver = nameEl.value.trim();
+    if (!approver) { nameEl.focus(); return; }
+    localStorage.setItem("approver", approver);
+  }
   try { await api(`/api/runs/${runId}/approvals/${encodeURIComponent(stage)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approve, by: approver, note: noteEl.value }) }); }
   catch (e) { alert(e.message); }
   refresh();
@@ -179,13 +184,17 @@ function renderDetail(d) {
   const pending = d.approvals.find(a => a.status === "pending");
   let gate = null;
   if (pending) {
-    const name = h("input", { placeholder: "Your name", value: approver, "aria-label": "Your name" });
+    const name = me.verified ? null : h("input", { placeholder: "Your name", value: approver, "aria-label": "Your name" });
     const note = h("input", { placeholder: "Note (optional)", "aria-label": "Note" });
+    const approvers = (d.stages.find(s => s.name === pending.stage) || {}).approvers || [];
+    const allowed = mayApprove(approvers);
     gate = h("div", { class: "gate" }, h("strong", {}, "Approval needed: " + pending.stage), h("div", {}, pending.prompt),
+      approvers.length ? h("div", { class: "small" }, "Approvers: " + approvers.join(", "),
+        allowed ? "" : me.verified ? ` · ${me.user} is not one of them` : " · sign-in is off, so this cannot be checked") : null,
       reviewTable(d.gate_records),
       h("div", { class: "row" }, name, note,
-        h("button", { onclick: () => decide(r.id, pending.stage, true, note, name) }, "Approve"),
-        h("button", { class: "danger", onclick: () => decide(r.id, pending.stage, false, note, name) }, "Reject")));
+        h("button", { disabled: !allowed, onclick: () => decide(r.id, pending.stage, true, note, name) }, "Approve"),
+        h("button", { class: "danger", disabled: !allowed, onclick: () => decide(r.id, pending.stage, false, note, name) }, "Reject")));
   }
 
   const release = d.tasks.filter(t => t.agent === "release_readiness" && t.output && t.output.gates).pop();
@@ -265,6 +274,10 @@ async function refresh() {
     if (selected && document.activeElement?.tagName !== "INPUT") renderDetail(await api("/api/runs/" + selected));
   } catch (e) { console.error(e); }
 }
+api("/api/me").then(m => {
+  me = m;
+  document.getElementById("pack-note").textContent = m.verified ? `Signed in as ${m.user}` : "No sign-in: this machine only, decisions are marked unverified";
+}).catch(() => {});
 loadPipelines(); refresh(); setInterval(refresh, 2000);
 </script>
 </body>
