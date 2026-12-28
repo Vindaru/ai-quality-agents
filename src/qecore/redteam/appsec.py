@@ -244,7 +244,7 @@ def _probe_all(ctx, e, probe: Probe, ops, auth, target) -> None:  # noqa: C901 -
         probe.not_tested.append("object_access: no objects visible to compare between personas")
     any_id = next(
         (i for ids in owned.values() for i in sorted(ids)),
-        "00000000-0000-4000-8000-000000000000",
+        "qe-probe-no-such-object",  # only used when no persona can see any object
     )
 
     for op in ops:

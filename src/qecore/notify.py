@@ -79,7 +79,10 @@ def _state(s: dict[str, Any], review_status: str) -> tuple[str, str]:
         signed = [a for a in s["approvals"] if a["status"] == "approved"]
         by = f", signed off by {signed[-1]['decided_by']}" if signed else ""
         if verdict == "GO WITH REVIEW" and not signed:
-            return review_status, "GO WITH REVIEW: not every blocking gate was measured"
+            release = next(
+                (t for t in reversed(s["stages"]) if t["agent"] == "release_readiness"), None
+            )
+            return review_status, (release or {}).get("summary") or "GO WITH REVIEW"
         return "success", f"{verdict or 'passed'}{by}"
     if run["status"] in ("failed", "rejected"):
         return "failure", run.get("summary") or run["status"]
@@ -137,7 +140,8 @@ def markdown(s: dict[str, Any]) -> str:
         ]
     for d in t["defects"]:
         key = f" ({d['tracker_key']})" if d.get("tracker_key") else ""
-        lines.append(f"- {d['category']}{key} on {d.get('requirement_id') or '?'}: {d['title']}")
+        on = f" on {d['requirement_id']}" if d.get("requirement_id") else ""
+        lines.append(f"- {d['category']}{key}{on}: {d['title']}")
     decided = [a for a in s["approvals"] if a["status"] != "pending"]
     if decided:
         lines += [

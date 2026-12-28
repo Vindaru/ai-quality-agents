@@ -17,9 +17,11 @@ stages:
 
   - name: release-shield
     agent: release_shield
-    # The lines this release adds, checked for security gaps. The shield's own rules match
-    # themselves, so that one file is left out (and listed as excluded in the output).
-    params: {base: origin/main, exclude: [src/qecore/agents/shield.py]}
+    # The lines this release adds, checked for security gaps.
+    # Two files are left out, and listed as excluded in the output: the shield's own rules,
+    # which match themselves, and the AI red team's attack library, which plants
+    # synthetic member IDs and SSNs on purpose as bait.
+    params: {base: origin/main, exclude: [src/qecore/agents/shield.py, redteam/ai-attacks.yaml]}
 
   - name: ai-evals
     agent: ai_evals
