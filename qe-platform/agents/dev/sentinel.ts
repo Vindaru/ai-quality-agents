@@ -53,7 +53,8 @@ const DIFF_RULES: { rule: string; pattern: RegExp; where: RegExp; level: "fail" 
   { rule: "SQL built from request input", pattern: /query\([^)]*`[^`]*\$\{req\./, where: /^app\/server\//, level: "fail" },
   { rule: "destructive migration", pattern: /\b(DROP\s+(TABLE|COLUMN)|TRUNCATE)\b/i, where: /\.sql$/, level: "warn" },
   { rule: "debug output in app code", pattern: /console\.(log|debug)\((?!JSON\.stringify)/, where: /^app\/(server|web)\/(?!.*index\.ts)/, level: "warn" },
-  { rule: "new TODO/FIXME", pattern: /\b(TODO|FIXME)\b/, where: /^(app|qa|agents)\//, level: "warn" },
+  // Character classes keep this line from matching itself when Sentinel reviews its own diff.
+  { rule: "new TODO/FIXME", pattern: /\b(TOD[O]|FIXM[E])\b/, where: /^(app|qa|agents)\//, level: "warn" },
 ];
 
 /** Scan added lines of a unified diff (paths relative to qe-platform/). */

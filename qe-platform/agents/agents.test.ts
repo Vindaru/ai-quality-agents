@@ -137,7 +137,10 @@ describe("Sentinel", () => {
     assert.equal(contractCheck().status, "pass");
   });
   it("blocks secrets and focused tests on added lines only", () => {
-    const diff = "+++ b/qa/tests/x.spec.ts\n+test.only('x', () => {});\n-test.only('old')\n+++ b/app/server/k.ts\n+const k = 'AKIAABCDEFGHIJKLMNOP';";
+    // The fake key is built at run time: written out whole, it would trip this same rule when
+    // Sentinel reviews a diff that adds this file.
+    const fakeKey = "AKIA" + "ABCDEFGHIJKLMNOP";
+    const diff = `+++ b/qa/tests/x.spec.ts\n+test.only('x', () => {});\n-test.only('old')\n+++ b/app/server/k.ts\n+const k = '${fakeKey}';`;
     const r = reviewDiff(diff);
     assert.equal(r.status, "fail");
     assert.match(r.detail, /focused test/);
